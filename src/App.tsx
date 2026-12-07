@@ -6,9 +6,11 @@ import {
   CalendarClock,
   Camera,
   ClipboardList,
+  Crown,
   DollarSign,
   Download,
   LayoutDashboard,
+  LogOut,
   Menu,
   Package,
   PackagePlus,
@@ -20,6 +22,7 @@ import {
   Settings,
   ShieldCheck,
   ShoppingCart,
+  Store,
   Tag,
   TrendingUp,
   Users,
@@ -84,7 +87,10 @@ import {
 import { gerarIdLocal } from './utils/security';
 import {
   SessaoServidor,
+  deslogarCloudSeguro,
+  montarMembroDaSessao,
   obterLojaIdAtual,
+  obterPermissoesPorRole,
   sincronizarSessaoFirebase,
 } from './lib/authClient';
 import {
@@ -119,6 +125,7 @@ import { EtiquetasModal } from './components/EtiquetasModal';
 import { CentroNotificacoesModal } from './components/CentroNotificacoesModal';
 import { ConfiguracoesModal } from './components/ConfiguracoesModal';
 import { TelaLoginModal } from './components/TelaLoginModal';
+import { TelaLoginGate } from './components/TelaLoginGate';
 import { ManualUsuarioModal } from './components/ManualUsuarioModal';
 import { LeitorCameraModal } from './components/LeitorCameraModal';
 
@@ -184,10 +191,28 @@ export default function App() {
     return salvo || estadoInicial.equipe[0]?.id || 'membro_dono';
   });
 
-  const membroAtivo = useMemo(
-    () => equipe.find((m) => m.id === membroAtivoId && m.ativo) || equipe[0],
-    [equipe, membroAtivoId]
-  );
+  const [sessaoNuvem, setSessaoNuvem] = useState<SessaoServidor | null>(null);
+  const [statusNuvem, setStatusNuvem] = useState<StatusSyncNuvem>('offline');
+  const [verificandoSessao, setVerificandoSessao] = useState<boolean>(true);
+  const [servidorAuthConfigurado, setServidorAuthConfigurado] = useState<boolean>(false);
+  const [precisaSetupNuvem, setPrecisaSetupNuvem] = useState<boolean>(false);
+  const [sessaoLocalAutorizada, setSessaoLocalAutorizada] = useState<boolean>(false);
+  const hidratandoNuvemRef = useRef<boolean>(false);
+
+  const membroAtivo = useMemo(() => {
+    if (sessaoNuvem) {
+      return montarMembroDaSessao(sessaoNuvem, equipe);
+    }
+    return equipe.find((m) => m.id === membroAtivoId && m.ativo) || equipe[0];
+  }, [sessaoNuvem, equipe, membroAtivoId]);
+
+  const podeVerFinanceiro = Boolean(membroAtivo?.permissoes?.ver_relatorios);
+  const podeGerenciarEstoque = Boolean(membroAtivo?.permissoes?.gerenciar_estoque);
+  const podeConfigurar = Boolean(membroAtivo?.permissoes?.configuracoes);
+  const ehAdminAtivo = podeConfigurar && podeVerFinanceiro;
+  const sessaoLiberada = servidorAuthConfigurado
+    ? Boolean(sessaoNuvem)
+    : sessaoLocalAutorizada;
 
   // Persistência local automática
   useEffect(() => {
@@ -285,10 +310,6 @@ export default function App() {
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-
-  const [sessaoNuvem, setSessaoNuvem] = useState<SessaoServidor | null>(null);
-  const [statusNuvem, setStatusNuvem] = useState<StatusSyncNuvem>('offline');
-  const hidratandoNuvemRef = useRef<boolean>(false);
 
   const sincronizarEstadoAtualNuvem = async (lojaOverride?: string) => {
     const lojaAlvo = lojaOverride || sessaoNuvem?.lojaId || obterLojaIdAtual();
@@ -398,6 +419,8 @@ export default function App() {
     sincronizarSessaoFirebase(lojaId)
       .then((res) => {
         if (!ativo) return;
+        setServidorAuthConfigurado(Boolean(res.servidorConfigurado));
+        setPrecisaSetupNuvem(Boolean(res.precisaSetup));
         if (res.autenticado && res.sessao) {
           setSessaoNuvem(res.sessao);
           void carregarOuSubirLojaNuvem(res.sessao);
@@ -408,11 +431,29 @@ export default function App() {
       })
       .catch(() => {
         if (ativo) setStatusNuvem('offline');
+      })
+      .finally(() => {
+        if (ativo) setVerificandoSessao(false);
       });
     return () => {
       ativo = false;
     };
   }, []);
+
+  const handleSairSessao = async () => {
+    setMenuAtivo(false);
+    setModalConfigVisivel(false);
+    setModalRelatoriosVisivel(false);
+    setModalGraficosVisivel(false);
+    setModalDespesasVisivel(false);
+    setModalReposicaoVisivel(false);
+    setModalCadastroItem(false);
+    await deslogarCloudSeguro();
+    setSessaoNuvem(null);
+    setSessaoLocalAutorizada(false);
+    setStatusNuvem('offline');
+    mostrarToast('Sessão encerrada com segurança.');
+  };
 
   useEffect(() => {
     if (!sessaoNuvem || !cloudSyncAtivo() || hidratandoNuvemRef.current) return;
@@ -449,6 +490,10 @@ export default function App() {
 
   const abrirCentralRelatorios = (aba: AbaCentralRelatorios = 'faturamento') => {
     setMenuAtivo(false);
+    if (!podeVerFinanceiro) {
+      mostrarToast('Acesso restrito ao Administrador.');
+      return;
+    }
     setAbaRelatoriosInicial(aba);
     setModalRelatoriosVisivel(true);
   };
@@ -698,6 +743,10 @@ export default function App() {
   };
 
   const handleExcluirItemEstoque = (id: string) => {
+    if (!podeGerenciarEstoque) {
+      mostrarToast('Apenas o Administrador pode excluir itens do estoque.');
+      return;
+    }
     if (!window.confirm('Deseja excluir este item do estoque?')) return;
     setEstoque((prev) => prev.filter((e) => e.id !== id));
     setModalCadastroItem(false);
@@ -869,6 +918,10 @@ export default function App() {
   };
 
   const handleExcluirOrcamento = (id: string) => {
+    if (!ehAdminAtivo) {
+      mostrarToast('Apenas o Administrador pode excluir orçamentos.');
+      return;
+    }
     setOrcamentos((prev) => prev.filter((o) => o.id !== id));
     mostrarToast('Orçamento removido.');
   };
@@ -1219,6 +1272,10 @@ export default function App() {
   };
 
   const handleEstornarVenda = (vendaId: string, motivo: string) => {
+    if (!membroAtivo.permissoes.estornar_venda) {
+      mostrarToast('Acesso restrito: apenas o Administrador pode estornar vendas.');
+      return;
+    }
     const venda = vendas.find((v) => v.id === vendaId);
     if (!venda || venda.status === 'estornada') return;
 
@@ -1394,6 +1451,10 @@ export default function App() {
 
   // Backup / Restauração
   const handleExportarBackup = async () => {
+    if (!podeConfigurar) {
+      mostrarToast('Acesso restrito ao Administrador.');
+      return;
+    }
     const backup = await exportarBackupCompleto({
       config,
       equipe,
@@ -1420,6 +1481,10 @@ export default function App() {
   };
 
   const handleImportarBackup = async (file: File) => {
+    if (!podeConfigurar) {
+      mostrarToast('Acesso restrito ao Administrador.');
+      return;
+    }
     try {
       const texto = await file.text();
       const parsed = JSON.parse(texto);
@@ -1447,6 +1512,10 @@ export default function App() {
   };
 
   const handleLimparParaUsoLimpo = async () => {
+    if (!podeConfigurar) {
+      mostrarToast('Acesso restrito ao Administrador.');
+      return;
+    }
     const limpo = await limparParaUsoLimpo(config, equipe);
     setConfig(limpo.config);
     setEquipe(limpo.equipe);
@@ -1465,7 +1534,37 @@ export default function App() {
 
   const metaTopo = TITULOS_ABAS[abaPrincipal];
 
-  return (
+  return verificandoSessao ? (
+    <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center gap-3 p-6">
+      <div className="w-11 h-11 rounded-2xl bg-sky-500/20 border border-sky-400/30 text-sky-300 flex items-center justify-center">
+        <Wrench size={20} className="animate-pulse" />
+      </div>
+      <div className="text-sm font-bold text-slate-200">Verificando sessão segura...</div>
+    </div>
+  ) : !sessaoLiberada ? (
+    <TelaLoginGate
+      equipe={equipe}
+      nomeLoja={config.nome}
+      logoBase64={config.logoBase64}
+      servidorConfigurado={servidorAuthConfigurado}
+      precisaSetupInicial={precisaSetupNuvem}
+      onSetupConcluido={() => setPrecisaSetupNuvem(false)}
+      onLoginServidorSucesso={(novaSessao) => {
+        setSessaoNuvem(novaSessao);
+        setPrecisaSetupNuvem(false);
+        const perms = obterPermissoesPorRole(novaSessao.role).permissoes;
+        setAbaPrincipal(perms.ver_relatorios ? 'dashboard' : 'pdv');
+        void carregarOuSubirLojaNuvem(novaSessao);
+        mostrarToast(`Bem-vindo, ${novaSessao.nome}!`);
+      }}
+      onLoginLocalSucesso={(m) => {
+        setMembroAtivoId(m.id);
+        setSessaoLocalAutorizada(true);
+        setAbaPrincipal(m.permissoes.ver_relatorios ? 'dashboard' : 'pdv');
+        mostrarToast(`Sessão iniciada como ${m.nome}.`);
+      }}
+    />
+  ) : (
     <>
       <div className="app-shell">
         {menuAtivo && (
@@ -1714,49 +1813,53 @@ export default function App() {
                 </span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuAtivo(false);
-                  setModalDespesasVisivel(true);
-                }}
-                className="nav-btn"
-              >
-                <span className="flex items-center gap-2.5">
-                  <Receipt size={16} className="shrink-0 opacity-85" />
-                  <span>Despesas</span>
-                </span>
-                {despesasPendentesCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-rose-500/25 text-rose-300 text-[10px] font-extrabold">
-                    {despesasPendentesCount}
-                  </span>
-                )}
-              </button>
+              {podeVerFinanceiro && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuAtivo(false);
+                      setModalDespesasVisivel(true);
+                    }}
+                    className="nav-btn"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Receipt size={16} className="shrink-0 opacity-85" />
+                      <span>Despesas</span>
+                    </span>
+                    {despesasPendentesCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-rose-500/25 text-rose-300 text-[10px] font-extrabold">
+                        {despesasPendentesCount}
+                      </span>
+                    )}
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => abrirCentralRelatorios('faturamento')}
-                className="nav-btn"
-              >
-                <span className="flex items-center gap-2.5">
-                  <PieChart size={16} className="shrink-0 opacity-85" />
-                  <span>Relatórios</span>
-                </span>
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => abrirCentralRelatorios('faturamento')}
+                    className="nav-btn"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <PieChart size={16} className="shrink-0 opacity-85" />
+                      <span>Relatórios</span>
+                    </span>
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuAtivo(false);
-                  setModalGraficosVisivel(true);
-                }}
-                className="nav-btn"
-              >
-                <span className="flex items-center gap-2.5">
-                  <TrendingUp size={16} className="shrink-0 opacity-85" />
-                  <span>Gráficos BI</span>
-                </span>
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuAtivo(false);
+                      setModalGraficosVisivel(true);
+                    }}
+                    className="nav-btn"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <TrendingUp size={16} className="shrink-0 opacity-85" />
+                      <span>Gráficos BI</span>
+                    </span>
+                  </button>
+                </>
+              )}
 
               <button
                 type="button"
@@ -1776,31 +1879,35 @@ export default function App() {
 
           {/* Rodapé Compacto do Menu Retrátil */}
           <div className="p-2.5 border-t border-white/10 space-y-2 shrink-0 bg-slate-950/40">
-            <div className="grid grid-cols-3 gap-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuAtivo(false);
-                  setModalConfigVisivel(true);
-                }}
-                className="py-1.5 px-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white text-[10.5px] font-semibold flex flex-col items-center gap-1 cursor-pointer transition-colors"
-                title="Configurações, Logo, PIX & Equipe"
-              >
-                <Settings size={13} />
-                <span>Config.</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuAtivo(false);
-                  handleExportarBackup();
-                }}
-                className="py-1.5 px-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white text-[10.5px] font-semibold flex flex-col items-center gap-1 cursor-pointer transition-colors"
-                title="Baixar Backup JSON"
-              >
-                <Download size={13} />
-                <span>Backup</span>
-              </button>
+            <div className={`grid ${podeConfigurar ? 'grid-cols-3' : 'grid-cols-1'} gap-1`}>
+              {podeConfigurar && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuAtivo(false);
+                      setModalConfigVisivel(true);
+                    }}
+                    className="py-1.5 px-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white text-[10.5px] font-semibold flex flex-col items-center gap-1 cursor-pointer transition-colors"
+                    title="Configurações, Logo, PIX & Equipe"
+                  >
+                    <Settings size={13} />
+                    <span>Config.</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuAtivo(false);
+                      handleExportarBackup();
+                    }}
+                    className="py-1.5 px-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white text-[10.5px] font-semibold flex flex-col items-center gap-1 cursor-pointer transition-colors"
+                    title="Baixar Backup JSON"
+                  >
+                    <Download size={13} />
+                    <span>Backup</span>
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1815,23 +1922,41 @@ export default function App() {
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setMenuAtivo(false);
-                setModalLoginVisivel(true);
-              }}
-              className="w-full px-2.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-between gap-2 text-left cursor-pointer transition-colors"
-              title="Trocar usuário / operador ativo"
-            >
-              <div className="min-w-0">
-                <div className="text-xs font-bold text-white truncate">{membroAtivo.nome}</div>
-                <div className="text-[10px] text-slate-400 truncate">{membroAtivo.cargo}</div>
-              </div>
-              <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[10px] font-bold shrink-0">
-                Trocar
-              </span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuAtivo(false);
+                  setModalLoginVisivel(true);
+                }}
+                className="flex-1 min-w-0 px-2.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-between gap-2 text-left cursor-pointer transition-colors"
+                title="Detalhes da conta / trocar acesso"
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-white truncate flex items-center gap-1">
+                    {ehAdminAtivo ? (
+                      <Crown size={12} className="text-amber-400 shrink-0" />
+                    ) : (
+                      <Store size={12} className="text-emerald-400 shrink-0" />
+                    )}
+                    <span className="truncate">{membroAtivo.nome}</span>
+                  </div>
+                  <div className="text-[10px] text-slate-400 truncate">{membroAtivo.cargo}</div>
+                </div>
+                <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[10px] font-bold shrink-0">
+                  Trocar
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleSairSessao()}
+                className="h-11 px-2.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 border border-rose-400/20 text-rose-200 flex items-center justify-center cursor-pointer transition-colors shrink-0"
+                title="Sair / Bloquear sistema"
+              >
+                <LogOut size={15} />
+              </button>
+            </div>
           </div>
         </aside>
 
@@ -1958,7 +2083,7 @@ export default function App() {
                 </button>
               )}
 
-              {abaPrincipal === 'estoque' && (
+              {abaPrincipal === 'estoque' && podeGerenciarEstoque && (
                 <>
                   <button
                     type="button"
@@ -2104,15 +2229,23 @@ export default function App() {
                 vendas={vendas}
                 despesas={despesas}
                 sessaoCaixaAtiva={sessaoCaixaAtiva}
+                podeVerFinanceiro={podeVerFinanceiro}
+                podeGerenciarEstoque={podeGerenciarEstoque}
                 onNovaOs={() => abrirModalOs(null, 'atendimento')}
                 onAbrirOs={(os) => abrirModalOs(os, 'atendimento')}
                 onIrParaAba={(aba) => setAbaPrincipal(aba)}
                 onAbrirReposicao={() => setModalReposicaoVisivel(true)}
                 onAbrirAgenda={() => setModalAgendaVisivel(true)}
                 onAbrirCaixa={() => setModalCaixaVisivel(true)}
-                onAbrirDespesas={() => setModalDespesasVisivel(true)}
-                onAbrirRelatorios={() => abrirCentralRelatorios('faturamento')}
-                onAbrirGraficosBI={() => setModalGraficosVisivel(true)}
+                onAbrirDespesas={() => {
+                  if (podeVerFinanceiro) setModalDespesasVisivel(true);
+                }}
+                onAbrirRelatorios={
+                  podeVerFinanceiro ? () => abrirCentralRelatorios('faturamento') : undefined
+                }
+                onAbrirGraficosBI={
+                  podeVerFinanceiro ? () => setModalGraficosVisivel(true) : undefined
+                }
                 onExportarBackup={handleExportarBackup}
               />
             )}
@@ -2316,8 +2449,12 @@ export default function App() {
 
             {abaPrincipal === 'estoque' && (
               <div className="space-y-4">
-                {/* 4 Indicadores do Estoque */}
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {/* Indicadores do Estoque (Custos e potencial visíveis apenas ao Admin) */}
+                <div
+                  className={`grid grid-cols-2 ${
+                    podeVerFinanceiro ? 'lg:grid-cols-4' : ''
+                  } gap-2.5`}
+                >
                   <div className="card-kpi-item">
                     <div className="card-kpi-titulo">Itens Ativos</div>
                     <div className="card-kpi-valor text-slate-900">{resumoEstoque.totalItens}</div>
@@ -2334,20 +2471,24 @@ export default function App() {
                     </div>
                     <div className="text-[11px] text-slate-500 mt-0.5">Abaixo ou igual ao mínimo</div>
                   </div>
-                  <div className="card-kpi-item">
-                    <div className="card-kpi-titulo">Custo em Estoque</div>
-                    <div className="card-kpi-valor text-slate-900">
-                      {formatarMoeda(resumoEstoque.custoTotal)}
-                    </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">Capital investido</div>
-                  </div>
-                  <div className="card-kpi-item">
-                    <div className="card-kpi-titulo">Potencial de Venda</div>
-                    <div className="card-kpi-valor text-emerald-700">
-                      {formatarMoeda(resumoEstoque.vendaTotal)}
-                    </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">Valor bruto em prateleira</div>
-                  </div>
+                  {podeVerFinanceiro && (
+                    <>
+                      <div className="card-kpi-item">
+                        <div className="card-kpi-titulo">Custo em Estoque</div>
+                        <div className="card-kpi-valor text-slate-900">
+                          {formatarMoeda(resumoEstoque.custoTotal)}
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">Capital investido</div>
+                      </div>
+                      <div className="card-kpi-item">
+                        <div className="card-kpi-titulo">Potencial de Venda</div>
+                        <div className="card-kpi-valor text-emerald-700">
+                          {formatarMoeda(resumoEstoque.vendaTotal)}
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">Valor bruto em prateleira</div>
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 {/* Filtros de Gestão */}
@@ -2405,14 +2546,16 @@ export default function App() {
                       ))}
                     </select>
 
-                    <button
-                      type="button"
-                      onClick={() => setModalReposicaoVisivel(true)}
-                      className="sm:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
-                    >
-                      <PackagePlus size={14} className="text-sky-600" />
-                      <span>Repor</span>
-                    </button>
+                    {podeGerenciarEstoque && (
+                      <button
+                        type="button"
+                        onClick={() => setModalReposicaoVisivel(true)}
+                        className="sm:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+                      >
+                        <PackagePlus size={14} className="text-sky-600" />
+                        <span>Repor</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -2429,8 +2572,12 @@ export default function App() {
                           <th className="py-2.5 px-3.5 font-extrabold">Item / Código</th>
                           <th className="py-2.5 px-3 font-extrabold">Categoria</th>
                           <th className="py-2.5 px-3 font-extrabold">Estoque</th>
-                          <th className="py-2.5 px-3 font-extrabold text-right">Custo</th>
-                          <th className="py-2.5 px-3 font-extrabold text-right">Venda / Margem</th>
+                          {podeVerFinanceiro && (
+                            <th className="py-2.5 px-3 font-extrabold text-right">Custo</th>
+                          )}
+                          <th className="py-2.5 px-3 font-extrabold text-right">
+                            {podeVerFinanceiro ? 'Venda / Margem' : 'Preço de Venda'}
+                          </th>
                           <th className="py-2.5 px-3.5 font-extrabold text-right">Ações</th>
                         </tr>
                       </thead>
@@ -2512,14 +2659,16 @@ export default function App() {
                                   </span>
                                 )}
                               </td>
-                              <td className="py-2.5 px-3 text-right font-semibold text-slate-600 whitespace-nowrap">
-                                {formatarMoeda(item.precoCusto)}
-                              </td>
+                              {podeVerFinanceiro && (
+                                <td className="py-2.5 px-3 text-right font-semibold text-slate-600 whitespace-nowrap">
+                                  {formatarMoeda(item.precoCusto)}
+                                </td>
+                              )}
                               <td className="py-2.5 px-3 text-right whitespace-nowrap">
                                 <div className="font-black text-slate-900">
                                   {formatarMoeda(item.precoVenda)}
                                 </div>
-                                {margem !== null && (
+                                {podeVerFinanceiro && margem !== null && (
                                   <div className="text-[10px] font-bold text-emerald-700">
                                     +{margem}% margem
                                   </div>
@@ -2527,17 +2676,19 @@ export default function App() {
                               </td>
                               <td className="py-2.5 px-3.5 text-right whitespace-nowrap">
                                 <div className="inline-flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setItemEstoqueEdicao(item);
-                                      setModalCadastroItem(true);
-                                    }}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
-                                  >
-                                    <Pencil size={12} />
-                                    <span>Editar</span>
-                                  </button>
+                                  {podeGerenciarEstoque && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setItemEstoqueEdicao(item);
+                                        setModalCadastroItem(true);
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
+                                    >
+                                      <Pencil size={12} />
+                                      <span>Editar</span>
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -2681,7 +2832,7 @@ export default function App() {
       />
 
       <CadastroItemModal
-        visivel={modalCadastroItem}
+        visivel={podeGerenciarEstoque && modalCadastroItem}
         itemEdicao={itemEstoqueEdicao}
         codigoInicial={codigoInicialCadastro}
         onFechar={() => {
@@ -2694,14 +2845,14 @@ export default function App() {
       />
 
       <ReposicaoEstoqueModal
-        visivel={modalReposicaoVisivel}
+        visivel={podeGerenciarEstoque && modalReposicaoVisivel}
         estoque={estoque}
         onFechar={() => setModalReposicaoVisivel(false)}
         onConfirmarReposicao={handleConfirmarReposicaoLote}
       />
 
       <DespesasModal
-        visivel={modalDespesasVisivel}
+        visivel={podeVerFinanceiro && modalDespesasVisivel}
         despesas={despesas}
         onFechar={() => setModalDespesasVisivel(false)}
         onSalvarDespesa={(d) => {
@@ -2736,7 +2887,7 @@ export default function App() {
       />
 
       <CentralRelatoriosModal
-        visivel={modalRelatoriosVisivel}
+        visivel={podeVerFinanceiro && modalRelatoriosVisivel}
         nomeLoja={config.nome}
         vendas={vendas}
         ordens={ordens}
@@ -2755,12 +2906,12 @@ export default function App() {
         }}
         onAbrirGraficosBI={() => {
           setModalRelatoriosVisivel(false);
-          setModalGraficosVisivel(true);
+          if (podeVerFinanceiro) setModalGraficosVisivel(true);
         }}
       />
 
       <GraficosAnaliseModal
-        visivel={modalGraficosVisivel}
+        visivel={podeVerFinanceiro && modalGraficosVisivel}
         nomeLoja={config.nome}
         vendas={vendas}
         ordens={ordens}
@@ -2770,7 +2921,7 @@ export default function App() {
         onFechar={() => setModalGraficosVisivel(false)}
         onAbrirReposicao={() => {
           setModalGraficosVisivel(false);
-          setModalReposicaoVisivel(true);
+          if (podeGerenciarEstoque) setModalReposicaoVisivel(true);
         }}
         onAbrirOs={(os) => {
           setModalGraficosVisivel(false);
@@ -2793,6 +2944,7 @@ export default function App() {
         onFechar={() => setModalNotificacoesVisivel(false)}
         onAbrirOs={(os) => abrirModalOs(os, 'atendimento')}
         onAbrirItemEstoque={(it) => {
+          if (!podeGerenciarEstoque) return;
           setItemEstoqueEdicao(it);
           setModalCadastroItem(true);
         }}
@@ -2809,7 +2961,7 @@ export default function App() {
       />
 
       <ConfiguracoesModal
-        visivel={modalConfigVisivel}
+        visivel={podeConfigurar && modalConfigVisivel}
         config={config}
         equipe={equipe}
         sessaoNuvem={sessaoNuvem}
@@ -2835,17 +2987,24 @@ export default function App() {
         sessaoNuvem={sessaoNuvem}
         onFechar={() => setModalLoginVisivel(false)}
         onTrocarMembro={(m) => {
+          if (sessaoNuvem && !ehAdminAtivo) {
+            mostrarToast('Use "Sair" no menu para entrar com outra conta.');
+            return;
+          }
           setMembroAtivoId(m.id);
           mostrarToast(`Sessão alterada para ${m.nome}.`);
         }}
         onSessaoNuvemAlterada={(novaSessao) => {
           setSessaoNuvem(novaSessao);
           if (novaSessao) {
+            const perms = obterPermissoesPorRole(novaSessao.role).permissoes;
+            setAbaPrincipal(perms.ver_relatorios ? 'dashboard' : 'pdv');
             void carregarOuSubirLojaNuvem(novaSessao);
             mostrarToast(`Conectado ao Firebase (${novaSessao.lojaId}).`);
           } else {
             setStatusNuvem('offline');
-            mostrarToast('Sessão na nuvem encerrada.');
+            setSessaoLocalAutorizada(false);
+            mostrarToast('Sessão encerrada.');
           }
         }}
         onSincronizarAgora={() => sincronizarEstadoAtualNuvem()}

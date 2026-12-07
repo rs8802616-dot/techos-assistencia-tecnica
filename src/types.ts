@@ -1,6 +1,10 @@
 /// <reference types="vite/client" />
 
-export type CargoEquipe = 'Dono / Administrador' | 'Técnico' | 'Atendente / Caixa';
+export type CargoEquipe =
+  | 'Dono / Administrador'
+  | 'Loja / Funcionário'
+  | 'Técnico'
+  | 'Atendente / Caixa';
 
 export interface PermissoesMembro {
   abrir_os: boolean;
@@ -51,6 +55,20 @@ export const PERMISSOES_ATENDENTE_PADRAO: PermissoesMembro = {
   vender_balcao: true,
   gestao_caixa: true,
   dar_desconto: true,
+  estornar_venda: false,
+  gerenciar_estoque: false,
+  gerenciar_clientes: true,
+  ver_relatorios: false,
+  configuracoes: false,
+};
+
+export const PERMISSOES_LOJA_FUNCIONARIO_PADRAO: PermissoesMembro = {
+  abrir_os: true,
+  editar_os: true,
+  finalizar_os: true,
+  vender_balcao: true,
+  gestao_caixa: true,
+  dar_desconto: false,
   estornar_venda: false,
   gerenciar_estoque: false,
   gerenciar_clientes: true,

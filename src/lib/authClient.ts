@@ -1,4 +1,13 @@
 import { signInWithCustomToken, signOut } from 'firebase/auth';
+import {
+  CargoEquipe,
+  MembroEquipe,
+  PERMISSOES_ATENDENTE_PADRAO,
+  PERMISSOES_DONO_PADRAO,
+  PERMISSOES_LOJA_FUNCIONARIO_PADRAO,
+  PERMISSOES_TECNICO_PADRAO,
+  PermissoesMembro,
+} from '../types';
 import { auth, firebaseConfigurado } from './firebase';
 
 export interface SessaoServidor {
@@ -17,6 +26,12 @@ export interface RespostaAuthServidor {
   servidorConfigurado?: boolean;
   autenticado?: boolean;
   precisaSetup?: boolean;
+  temLoginLoja?: boolean;
+  adminUsuario?: string | null;
+  lojaUsuario?: string | null;
+  uid?: string;
+  usuario?: string;
+  role?: string;
   databaseId?: string;
   customToken?: string;
   sessao?: SessaoServidor | null;
@@ -48,6 +63,59 @@ export function salvarLojaIdAtual(lojaId: string): void {
   }
 }
 
+export function obterPermissoesPorRole(role: string): {
+  cargo: CargoEquipe;
+  permissoes: PermissoesMembro;
+} {
+  const norm = String(role || '').toLowerCase();
+  if (norm === 'master' || norm === 'dono' || norm === 'admin' || norm === 'admin_loja') {
+    return {
+      cargo: 'Dono / Administrador',
+      permissoes: { ...PERMISSOES_DONO_PADRAO },
+    };
+  }
+  if (norm === 'loja') {
+    return {
+      cargo: 'Loja / Funcionário',
+      permissoes: { ...PERMISSOES_LOJA_FUNCIONARIO_PADRAO },
+    };
+  }
+  if (norm === 'atendente') {
+    return {
+      cargo: 'Atendente / Caixa',
+      permissoes: { ...PERMISSOES_ATENDENTE_PADRAO },
+    };
+  }
+  return {
+    cargo: 'Técnico',
+    permissoes: { ...PERMISSOES_TECNICO_PADRAO },
+  };
+}
+
+/**
+ * Monta o operador ativo estritamente a partir da claim assinada pelo servidor (`sessao.role`),
+ * impedindo que alterações em localStorage ou lista de equipe elevem privilégios no frontend.
+ */
+export function montarMembroDaSessao(
+  sessao: SessaoServidor,
+  equipeLocal: MembroEquipe[]
+): MembroEquipe {
+  const { cargo, permissoes } = obterPermissoesPorRole(sessao.role);
+  const existente = equipeLocal.find(
+    (m) => m.id === sessao.operadorId || m.usuario === sessao.usuario
+  );
+  return {
+    id: sessao.operadorId || existente?.id || 'membro_sessao',
+    nome: sessao.nome || existente?.nome || 'Operador',
+    cargo,
+    usuario: sessao.usuario || existente?.usuario || 'operador',
+    ativo: true,
+    comissaoPercentual: existente?.comissaoPercentual || 0,
+    permissoes,
+    dataCadastro: existente?.dataCadastro || new Date().toISOString().slice(0, 10),
+  };
+}
+
 async function requisitarAuth(payload: Record<string, unknown>): Promise<RespostaAuthServidor> {
   try {
     const resp = await fetch('/api/auth', {
@@ -73,7 +141,9 @@ async function requisitarAuth(payload: Record<string, unknown>): Promise<Respost
   }
 }
 
-export async function consultarStatusAuth(lojaId = obterLojaIdAtual()): Promise<RespostaAuthServidor> {
+export async function consultarStatusAuth(
+  lojaId = obterLojaIdAtual()
+): Promise<RespostaAuthServidor> {
   try {
     const resp = await fetch(`/api/auth?acao=status_auth&lojaId=${encodeURIComponent(lojaId)}`, {
       method: 'GET',
@@ -87,6 +157,7 @@ export async function consultarStatusAuth(lojaId = obterLojaIdAtual()): Promise<
       servidorConfigurado: false,
       autenticado: false,
       precisaSetup: false,
+      temLoginLoja: false,
     };
   }
 }
@@ -107,6 +178,8 @@ export async function inicializarAdminNuvem(params: {
   senha: string;
   lojaId?: string;
   lojaNome?: string;
+  lojaUsuario?: string;
+  lojaSenha?: string;
 }): Promise<RespostaAuthServidor> {
   const lojaId = params.lojaId || obterLojaIdAtual();
   const res = await requisitarAuth({ acao: 'inicializar_admin', ...params, lojaId });
@@ -174,6 +247,7 @@ export async function sincronizarSessaoFirebase(
   servidorConfigurado: boolean;
   autenticado: boolean;
   precisaSetup: boolean;
+  temLoginLoja: boolean;
   sessao: SessaoServidor | null;
 }> {
   const st = await consultarStatusAuth(lojaId);
@@ -182,6 +256,7 @@ export async function sincronizarSessaoFirebase(
       servidorConfigurado: false,
       autenticado: false,
       precisaSetup: false,
+      temLoginLoja: false,
       sessao: null,
     };
   }
@@ -192,6 +267,7 @@ export async function sincronizarSessaoFirebase(
         servidorConfigurado: true,
         autenticado: true,
         precisaSetup: false,
+        temLoginLoja: Boolean(st.temLoginLoja),
         sessao: ren.sessao,
       };
     }
@@ -200,6 +276,7 @@ export async function sincronizarSessaoFirebase(
     servidorConfigurado: true,
     autenticado: false,
     precisaSetup: Boolean(st.precisaSetup),
+    temLoginLoja: Boolean(st.temLoginLoja),
     sessao: null,
   };
 }

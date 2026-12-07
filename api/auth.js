@@ -69,6 +69,14 @@ export function normalizarIdentificador(valor) {
     .replace(/[^a-z0-9._@-]/g, '');
 }
 
+export function resolverRolePorCargo(cargo) {
+  const norm = String(cargo || '').trim();
+  if (norm === 'Dono / Administrador') return 'dono';
+  if (norm === 'Loja / Funcionário') return 'loja';
+  if (norm === 'Atendente / Caixa') return 'atendente';
+  return 'tecnico';
+}
+
 export function validarPoliticaSenhaServidor(senha, usuario = '') {
   const s = String(senha || '');
   if (s.length < 8) {
@@ -465,6 +473,7 @@ export default async function handler(req, res) {
         servidorConfigurado: false,
         autenticado: false,
         precisaSetup: false,
+        temLoginLoja: false,
         databaseId: dbId,
       });
     }
@@ -482,9 +491,10 @@ export default async function handler(req, res) {
   if (acao === 'status_auth') {
     const sessao = lerSessaoCookie(req, segredoSessao);
     let precisaSetup = false;
+    let bootstrapDoc = null;
     try {
       const accessToken = await obterAccessTokenAdmin(sa);
-      const bootstrapDoc = await lerDocFirestore(
+      bootstrapDoc = await lerDocFirestore(
         sa,
         accessToken,
         'config_sistema',
@@ -495,11 +505,18 @@ export default async function handler(req, res) {
       precisaSetup = false;
     }
 
+    const ehAdminSessao = Boolean(
+      sessao && ['master', 'dono', 'admin', 'admin_loja'].includes(String(sessao.role || '').toLowerCase())
+    );
+
     return res.status(200).json({
       ok: true,
       servidorConfigurado: true,
       autenticado: Boolean(sessao),
       precisaSetup,
+      temLoginLoja: Boolean(bootstrapDoc?.lojaUsuario),
+      adminUsuario: ehAdminSessao ? bootstrapDoc?.adminUsuario || null : null,
+      lojaUsuario: ehAdminSessao ? bootstrapDoc?.lojaUsuario || null : null,
       databaseId: dbId,
       sessao: sessao
         ? {
@@ -561,6 +578,8 @@ export default async function handler(req, res) {
     const usuario = normalizarIdentificador(body?.usuario);
     const senha = String(body?.senha || '');
     const lojaNome = String(body?.lojaNome || 'Minha Assistência Técnica').trim();
+    const lojaUsuario = normalizarIdentificador(body?.lojaUsuario);
+    const lojaSenha = String(body?.lojaSenha || '');
 
     if (!nome || !usuario || usuario.length < 3) {
       return res.status(400).json({
@@ -572,6 +591,26 @@ export default async function handler(req, res) {
     const pol = validarPoliticaSenhaServidor(senha, usuario);
     if (!pol.valido) {
       return res.status(400).json({ ok: false, error: pol.erro });
+    }
+
+    const configurarLoja = Boolean(lojaUsuario || lojaSenha);
+    if (configurarLoja) {
+      if (!lojaUsuario || lojaUsuario.length < 3 || !lojaSenha) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Para configurar o login da Loja, informe usuário (mín. 3 chars) e senha.',
+        });
+      }
+      if (lojaUsuario === usuario) {
+        return res.status(400).json({
+          ok: false,
+          error: 'O usuário da Loja/Funcionário deve ser diferente do usuário do Administrador.',
+        });
+      }
+      const polLoja = validarPoliticaSenhaServidor(lojaSenha, lojaUsuario);
+      if (!polLoja.valido) {
+        return res.status(400).json({ ok: false, error: `Login da Loja: ${polLoja.erro}` });
+      }
     }
 
     const bootstrapDocId = `bootstrap_${lojaId}`;
@@ -588,7 +627,7 @@ export default async function handler(req, res) {
     const senhaHash = criarHashSenhaPbkdf2(senha);
     const agoraIso = new Date().toISOString();
 
-    await Promise.all([
+    const gravacoes = [
       gravarDocFirestore(sa, accessToken, 'credenciais_acesso', montarIdCredencial(lojaId, usuario), {
         uid,
         lojaId,
@@ -613,9 +652,37 @@ export default async function handler(req, res) {
         lojaId,
         adminInicializado: true,
         adminUsuario: usuario,
+        lojaUsuario: configurarLoja ? lojaUsuario : '',
         inicializadoEm: agoraIso,
       }),
-    ]);
+    ];
+
+    if (configurarLoja) {
+      gravacoes.push(
+        gravarDocFirestore(
+          sa,
+          accessToken,
+          'credenciais_acesso',
+          montarIdCredencial(lojaId, lojaUsuario),
+          {
+            uid: `uid_${lojaId}_membro_loja`,
+            lojaId,
+            lojaNome,
+            operadorId: 'membro_loja',
+            nome: 'Loja / Funcionário',
+            usuario: lojaUsuario,
+            cargo: 'Loja / Funcionário',
+            role: 'loja',
+            ativo: true,
+            senhaHash: criarHashSenhaPbkdf2(lojaSenha),
+            criadoEm: agoraIso,
+            atualizadoEm: agoraIso,
+          }
+        )
+      );
+    }
+
+    await Promise.all(gravacoes);
 
     const claims = { role: 'dono', lojaId, usuario, nome, operadorId };
     const sessaoPayload = { ...claims, uid, lojaNome };
@@ -715,10 +782,13 @@ export default async function handler(req, res) {
     const nome = String(body?.nome || '').trim();
     const cargo = String(body?.cargo || 'Técnico').trim();
     const operadorId = String(body?.operadorId || '').trim();
-    const role = cargo === 'Dono / Administrador' ? 'dono' : cargo === 'Atendente / Caixa' ? 'atendente' : 'tecnico';
+    const role = resolverRolePorCargo(cargo);
 
-    if (!usuario || !nome || !operadorId) {
-      return res.status(400).json({ ok: false, error: 'Dados incompletos do membro da equipe.' });
+    if (!usuario || usuario.length < 3 || !nome || !operadorId) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Informe nome, operadorId e usuário válido (mín. 3 caracteres).',
+      });
     }
 
     const pol = validarPoliticaSenhaServidor(senha, usuario);
@@ -726,29 +796,92 @@ export default async function handler(req, res) {
       return res.status(400).json({ ok: false, error: pol.erro });
     }
 
+    const bootstrapDocId = `bootstrap_${lojaAlvo}`;
+    const bootstrapAtual =
+      operadorId === 'membro_loja' || operadorId === 'membro_dono'
+        ? await lerDocFirestore(sa, accessToken, 'config_sistema', bootstrapDocId)
+        : null;
+
+    if (operadorId === 'membro_loja' && bootstrapAtual?.adminUsuario === usuario) {
+      return res.status(400).json({
+        ok: false,
+        error: 'O login da Loja não pode usar o mesmo usuário do Administrador.',
+      });
+    }
+    if (operadorId === 'membro_dono' && bootstrapAtual?.lojaUsuario === usuario) {
+      return res.status(400).json({
+        ok: false,
+        error: 'O usuário do Administrador deve ser diferente do usuário da Loja.',
+      });
+    }
+
     const uid = `uid_${lojaAlvo}_${sanitizarChaveLockout(operadorId)}`;
     const senhaHash = criarHashSenhaPbkdf2(senha);
     const agoraIso = new Date().toISOString();
 
-    await gravarDocFirestore(
-      sa,
-      accessToken,
-      'credenciais_acesso',
-      montarIdCredencial(lojaAlvo, usuario),
-      {
-        uid,
-        lojaId: lojaAlvo,
-        lojaNome: sessao.lojaNome || 'Minha Assistência Técnica',
-        operadorId,
-        nome,
-        usuario,
-        cargo,
-        role,
-        ativo: body?.ativo !== false,
-        senhaHash,
-        atualizadoEm: agoraIso,
+    const operacoes = [
+      gravarDocFirestore(
+        sa,
+        accessToken,
+        'credenciais_acesso',
+        montarIdCredencial(lojaAlvo, usuario),
+        {
+          uid,
+          lojaId: lojaAlvo,
+          lojaNome: sessao.lojaNome || 'Minha Assistência Técnica',
+          operadorId,
+          nome,
+          usuario,
+          cargo,
+          role,
+          ativo: body?.ativo !== false,
+          senhaHash,
+          atualizadoEm: agoraIso,
+        }
+      ),
+    ];
+
+    if (operadorId === 'membro_loja' && bootstrapAtual) {
+      const usuarioAntigo = normalizarIdentificador(bootstrapAtual.lojaUsuario);
+      if (usuarioAntigo && usuarioAntigo !== usuario) {
+        operacoes.push(
+          gravarDocFirestore(
+            sa,
+            accessToken,
+            'credenciais_acesso',
+            montarIdCredencial(lojaAlvo, usuarioAntigo),
+            { ativo: false, atualizadoEm: agoraIso }
+          )
+        );
       }
-    );
+      operacoes.push(
+        gravarDocFirestore(sa, accessToken, 'config_sistema', bootstrapDocId, {
+          ...bootstrapAtual,
+          lojaUsuario: usuario,
+        })
+      );
+    } else if (operadorId === 'membro_dono' && bootstrapAtual) {
+      const adminAntigo = normalizarIdentificador(bootstrapAtual.adminUsuario);
+      if (adminAntigo && adminAntigo !== usuario) {
+        operacoes.push(
+          gravarDocFirestore(
+            sa,
+            accessToken,
+            'credenciais_acesso',
+            montarIdCredencial(lojaAlvo, adminAntigo),
+            { ativo: false, atualizadoEm: agoraIso }
+          )
+        );
+      }
+      operacoes.push(
+        gravarDocFirestore(sa, accessToken, 'config_sistema', bootstrapDocId, {
+          ...bootstrapAtual,
+          adminUsuario: usuario,
+        })
+      );
+    }
+
+    await Promise.all(operacoes);
 
     return res.status(200).json({ ok: true, uid, usuario, role });
   }

@@ -32,6 +32,8 @@ interface DashboardViewProps {
   vendas: Venda[];
   despesas: DespesaOperacional[];
   sessaoCaixaAtiva: SessaoCaixaTurno | null;
+  podeVerFinanceiro?: boolean;
+  podeGerenciarEstoque?: boolean;
   onNovaOs: () => void;
   onAbrirOs: (os: OrdemServico) => void;
   onIrParaAba: (aba: 'os' | 'orcamentos' | 'pdv' | 'estoque' | 'garantias' | 'clientes') => void;
@@ -50,6 +52,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   vendas,
   despesas,
   sessaoCaixaAtiva,
+  podeVerFinanceiro = true,
+  podeGerenciarEstoque = true,
   onNovaOs,
   onAbrirOs,
   onIrParaAba,
@@ -143,7 +147,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               )}
             </button>
           )}
-          {onAbrirRelatorios && (
+          {podeVerFinanceiro && onAbrirRelatorios && (
             <button
               type="button"
               onClick={onAbrirRelatorios}
@@ -153,7 +157,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <span>Relatórios</span>
             </button>
           )}
-          {onAbrirGraficosBI && (
+          {podeVerFinanceiro && onAbrirGraficosBI && (
             <button
               type="button"
               onClick={onAbrirGraficosBI}
@@ -166,8 +170,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </div>
 
-      {/* 6 KPIs Executivos */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2.5">
+      {/* KPIs Executivos */}
+      <div
+        className={`grid grid-cols-2 ${
+          podeVerFinanceiro ? 'md:grid-cols-3 xl:grid-cols-6' : 'md:grid-cols-3'
+        } gap-2.5`}
+      >
         <div className="card-kpi-item border-slate-200 bg-white">
           <div className="flex items-center justify-between gap-2">
             <span className="card-kpi-titulo">OS em Aberto</span>
@@ -203,38 +211,46 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
 
-        <div className="card-kpi-item border-slate-200 bg-white">
-          <div className="card-kpi-titulo">Faturamento Hoje</div>
-          <div className="card-kpi-valor text-slate-900">{formatarMoeda(resumo.faturamentoHoje)}</div>
-          <div className="text-[11px] text-slate-500 mt-0.5">
-            {resumo.qtdHoje} recebimento(s)
-          </div>
-        </div>
+        {podeVerFinanceiro && (
+          <>
+            <div className="card-kpi-item border-slate-200 bg-white">
+              <div className="card-kpi-titulo">Faturamento Hoje</div>
+              <div className="card-kpi-valor text-slate-900">
+                {formatarMoeda(resumo.faturamentoHoje)}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                {resumo.qtdHoje} recebimento(s)
+              </div>
+            </div>
 
-        <div className="card-kpi-item border-slate-200 bg-white">
-          <div className="card-kpi-titulo">Faturamento do Mês</div>
-          <div className="card-kpi-valor text-slate-900">{formatarMoeda(resumo.faturamentoMes)}</div>
-          <div className="text-[11px] text-slate-500 mt-0.5">
-            Despesas: {formatarMoeda(resumo.despesasMes)}
-          </div>
-        </div>
+            <div className="card-kpi-item border-slate-200 bg-white">
+              <div className="card-kpi-titulo">Faturamento do Mês</div>
+              <div className="card-kpi-valor text-slate-900">
+                {formatarMoeda(resumo.faturamentoMes)}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                Despesas: {formatarMoeda(resumo.despesasMes)}
+              </div>
+            </div>
 
-        <div className="card-kpi-item border-slate-200 bg-white">
-          <div className="flex items-center justify-between gap-2">
-            <span className="card-kpi-titulo">Lucro Líquido Mês</span>
-            <span className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
-              <TrendingUp size={14} />
-            </span>
-          </div>
-          <div
-            className={`card-kpi-valor ${
-              resumo.lucroLiquidoMes < 0 ? 'text-rose-700' : 'text-emerald-700'
-            }`}
-          >
-            {formatarMoeda(resumo.lucroLiquidoMes)}
-          </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">Receita - Peças - Desp.</div>
-        </div>
+            <div className="card-kpi-item border-slate-200 bg-white">
+              <div className="flex items-center justify-between gap-2">
+                <span className="card-kpi-titulo">Lucro Líquido Mês</span>
+                <span className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                  <TrendingUp size={14} />
+                </span>
+              </div>
+              <div
+                className={`card-kpi-valor ${
+                  resumo.lucroLiquidoMes < 0 ? 'text-rose-700' : 'text-emerald-700'
+                }`}
+              >
+                {formatarMoeda(resumo.lucroLiquidoMes)}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">Receita - Peças - Desp.</div>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Blocos Operacionais */}
@@ -315,14 +331,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <Package size={14} className="text-rose-600" />
               <span>Peças & Acessórios para Repor ({resumo.pecasCriticas.length})</span>
             </span>
-            <button
-              type="button"
-              onClick={onAbrirReposicao}
-              className="text-xs font-bold text-emerald-700 hover:underline inline-flex items-center gap-1 cursor-pointer"
-            >
-              <span>Dar Entrada em Lote</span>
-              <ArrowRight size={12} />
-            </button>
+            {podeGerenciarEstoque && (
+              <button
+                type="button"
+                onClick={onAbrirReposicao}
+                className="text-xs font-bold text-emerald-700 hover:underline inline-flex items-center gap-1 cursor-pointer"
+              >
+                <span>Dar Entrada em Lote</span>
+                <ArrowRight size={12} />
+              </button>
+            )}
           </div>
           <div className="divide-y divide-slate-200 max-h-72 overflow-y-auto">
             {resumo.pecasCriticas.length === 0 ? (

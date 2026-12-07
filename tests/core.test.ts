@@ -36,9 +36,15 @@ import {
 import {
   criarHashSenhaPbkdf2,
   obterDatabaseId,
+  resolverRolePorCargo,
   validarPoliticaSenhaServidor,
   verificarHashSenhaPbkdf2,
 } from '../api/auth.js';
+import {
+  PERMISSOES_DONO_PADRAO,
+  PERMISSOES_LOJA_FUNCIONARIO_PADRAO,
+} from '../src/types.ts';
+import { montarMembroDaSessao } from '../src/lib/authClient.ts';
 import {
   calcularTamanhoImagemKB,
   LIMITE_FOTOS_POR_OS,
@@ -1081,4 +1087,51 @@ test('Catalogo padrao (seed + v2 + v3): todos os 40 itens possuem foto valida lo
       `Foto invalida em ${caminhoArquivo}: ${check.erro || 'desconhecido'}`
     );
   }
+});
+
+test('RBAC Admin vs Loja/Funcionario: bloqueia financeiro/config e impede escalacao por localStorage', () => {
+  assert.equal(resolverRolePorCargo('Dono / Administrador'), 'dono');
+  assert.equal(resolverRolePorCargo('Loja / Funcionário'), 'loja');
+  assert.equal(resolverRolePorCargo('Atendente / Caixa'), 'atendente');
+  assert.equal(resolverRolePorCargo('Técnico'), 'tecnico');
+
+  // Loja/Funcionário pode vender e atender OS/Caixa/Clientes, mas NUNCA acessa financeiro/estoque/admin
+  assert.equal(PERMISSOES_LOJA_FUNCIONARIO_PADRAO.abrir_os, true);
+  assert.equal(PERMISSOES_LOJA_FUNCIONARIO_PADRAO.vender_balcao, true);
+  assert.equal(PERMISSOES_LOJA_FUNCIONARIO_PADRAO.gestao_caixa, true);
+  assert.equal(PERMISSOES_LOJA_FUNCIONARIO_PADRAO.ver_relatorios, false);
+  assert.equal(PERMISSOES_LOJA_FUNCIONARIO_PADRAO.configuracoes, false);
+  assert.equal(PERMISSOES_LOJA_FUNCIONARIO_PADRAO.estornar_venda, false);
+  assert.equal(PERMISSOES_LOJA_FUNCIONARIO_PADRAO.gerenciar_estoque, false);
+  assert.equal(PERMISSOES_LOJA_FUNCIONARIO_PADRAO.dar_desconto, false);
+
+  // Mesmo se a equipe local tentar conceder permissoes de dono no mesmo ID, a claim `role: loja` prevalece
+  const equipeManipulada = [
+    {
+      id: 'membro_loja',
+      nome: 'Loja Falsificada',
+      cargo: 'Dono / Administrador' as const,
+      usuario: 'loja',
+      ativo: true,
+      permissoes: { ...PERMISSOES_DONO_PADRAO },
+      dataCadastro: '2026-01-01',
+    },
+  ];
+  const membroSessaoLoja = montarMembroDaSessao(
+    {
+      uid: 'uid_loja',
+      role: 'loja',
+      lojaId: 'loja-matriz',
+      lojaNome: 'Assistencia',
+      nome: 'Loja / Funcionário',
+      usuario: 'loja',
+      operadorId: 'membro_loja',
+    },
+    equipeManipulada
+  );
+  assert.equal(membroSessaoLoja.cargo, 'Loja / Funcionário');
+  assert.equal(membroSessaoLoja.permissoes.ver_relatorios, false);
+  assert.equal(membroSessaoLoja.permissoes.configuracoes, false);
+  assert.equal(membroSessaoLoja.permissoes.gerenciar_estoque, false);
+  assert.equal(membroSessaoLoja.permissoes.vender_balcao, true);
 });

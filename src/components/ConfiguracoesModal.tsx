@@ -1,11 +1,16 @@
 import React, { useState } from 'react';
 import {
+  Crown,
   Database,
   Download,
+  Eye,
+  EyeOff,
   ImagePlus,
+  KeyRound,
   Plus,
   Settings,
   ShieldCheck,
+  Store,
   Trash2,
   Upload,
   Users,
@@ -16,6 +21,7 @@ import {
   MembroEquipe,
   PERMISSOES_ATENDENTE_PADRAO,
   PERMISSOES_DONO_PADRAO,
+  PERMISSOES_LOJA_FUNCIONARIO_PADRAO,
   PERMISSOES_TECNICO_PADRAO,
   PermissoesMembro,
 } from '../types';
@@ -24,7 +30,11 @@ import {
   gerarIdLocal,
   validarPoliticaSenha,
 } from '../utils/security';
-import { SessaoServidor, cadastrarOuAtualizarCredencialServidor } from '../lib/authClient';
+import {
+  SessaoServidor,
+  cadastrarOuAtualizarCredencialServidor,
+  consultarStatusAuth,
+} from '../lib/authClient';
 import { obterDataLocalISO } from '../lib/dateUtils';
 import { comprimirImagemLocal, PERFIL_LOGO_LOJA } from '../lib/imageCompressor';
 import { obterEstatisticasImagensCache } from '../lib/imageIndexedDB';
@@ -67,14 +77,42 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
   const [novaComissao, setNovaComissao] = useState('15');
   const [novoCargo, setNovoCargo] = useState<CargoEquipe>('Técnico');
 
+  // Form Credenciais Nuvem (Admin e Login da Loja / Funcionário)
+  const [lojaCredUsuario, setLojaCredUsuario] = useState('loja');
+  const [lojaCredSenha, setLojaCredSenha] = useState('');
+  const [mostrarLojaCredSenha, setMostrarLojaCredSenha] = useState(false);
+  const [adminCredUsuario, setAdminCredUsuario] = useState(sessaoNuvem?.usuario || 'admin');
+  const [adminCredSenha, setAdminCredSenha] = useState('');
+  const [mostrarAdminCredSenha, setMostrarAdminCredSenha] = useState(false);
+  const [salvandoCredNuvem, setSalvandoCredNuvem] = useState(false);
+  const [erroCredNuvem, setErroCredNuvem] = useState('');
+  const [sucessoCredNuvem, setSucessoCredNuvem] = useState('');
+
   useVoltarHierarquico(visivel, onFechar);
 
   React.useEffect(() => {
-    if (visivel) {
-      setFormConfig(config);
-      setAvisoSalvo('');
+    if (!visivel) return;
+    setFormConfig(config);
+    setAvisoSalvo('');
+    setErroCredNuvem('');
+    setSucessoCredNuvem('');
+    setLojaCredSenha('');
+    setAdminCredSenha('');
+
+    if (sessaoNuvem?.lojaId) {
+      let ativo = true;
+      consultarStatusAuth(sessaoNuvem.lojaId)
+        .then((res) => {
+          if (!ativo) return;
+          if (res.adminUsuario) setAdminCredUsuario(res.adminUsuario);
+          if (res.lojaUsuario) setLojaCredUsuario(res.lojaUsuario);
+        })
+        .catch(() => {});
+      return () => {
+        ativo = false;
+      };
     }
-  }, [visivel, config]);
+  }, [visivel, config, sessaoNuvem?.lojaId]);
 
   if (!visivel) return null;
 
@@ -121,9 +159,11 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
     const perms: PermissoesMembro =
       novoCargo === 'Dono / Administrador'
         ? { ...PERMISSOES_DONO_PADRAO }
-        : novoCargo === 'Técnico'
-          ? { ...PERMISSOES_TECNICO_PADRAO }
-          : { ...PERMISSOES_ATENDENTE_PADRAO };
+        : novoCargo === 'Loja / Funcionário'
+          ? { ...PERMISSOES_LOJA_FUNCIONARIO_PADRAO }
+          : novoCargo === 'Técnico'
+            ? { ...PERMISSOES_TECNICO_PADRAO }
+            : { ...PERMISSOES_ATENDENTE_PADRAO };
 
     const membro: MembroEquipe = {
       id: gerarIdLocal('membro'),
@@ -444,13 +484,214 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
 
         {aba === 'equipe' && (
           <div className="space-y-4">
+            {sessaoNuvem && ['master', 'dono', 'admin', 'admin_loja'].includes(String(sessaoNuvem.role || '').toLowerCase()) && (
+              <div className="bg-slate-900 text-white rounded-2xl p-4 space-y-4 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-black flex items-center gap-2">
+                      <KeyRound size={16} className="text-sky-400" />
+                      <span>Login da Loja (Funcionário) & Senha do Administrador na Nuvem</span>
+                    </div>
+                    <p className="text-xs text-slate-300 mt-0.5">
+                      O login da <b>Loja</b> libera apenas OS, PDV, Orçamentos, Clientes e Caixa —
+                      sem ver lucro, custos, despesas, relatórios ou configurações.
+                    </p>
+                  </div>
+                </div>
+
+                {erroCredNuvem && (
+                  <div className="p-2.5 rounded-xl bg-rose-500/20 border border-rose-400/40 text-rose-200 text-xs font-bold">
+                    {erroCredNuvem}
+                  </div>
+                )}
+                {sucessoCredNuvem && (
+                  <div className="p-2.5 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-xs font-bold">
+                    ✅ {sucessoCredNuvem}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {/* Acesso da Loja / Funcionário */}
+                  <div className="bg-white/5 border border-emerald-400/30 rounded-xl p-3.5 space-y-2.5">
+                    <div className="text-xs font-extrabold text-emerald-300 flex items-center gap-1.5">
+                      <Store size={14} />
+                      <span>Acesso da Loja / Funcionário</span>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                        Usuário da Loja
+                      </label>
+                      <input
+                        className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs font-mono outline-none focus:border-emerald-400"
+                        value={lojaCredUsuario}
+                        onChange={(e) => setLojaCredUsuario(e.target.value)}
+                        placeholder="loja"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                        Nova Senha da Loja (mín. 8 chars, letras + números)
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={mostrarLojaCredSenha ? 'text' : 'password'}
+                          className="w-full px-3 py-2 pr-9 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs outline-none focus:border-emerald-400"
+                          value={lojaCredSenha}
+                          onChange={(e) => setLojaCredSenha(e.target.value)}
+                          placeholder="Ex.: Loja2026"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setMostrarLojaCredSenha((v) => !v)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                        >
+                          {mostrarLojaCredSenha ? <EyeOff size={14} /> : <Eye size={14} />}
+                        </button>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={salvandoCredNuvem}
+                      onClick={async () => {
+                        setErroCredNuvem('');
+                        setSucessoCredNuvem('');
+                        const pol = validarPoliticaSenha(lojaCredSenha, lojaCredUsuario);
+                        if (!pol.valido) {
+                          setErroCredNuvem(`Loja: ${pol.erro}`);
+                          return;
+                        }
+                        setSalvandoCredNuvem(true);
+                        try {
+                          const res = await cadastrarOuAtualizarCredencialServidor({
+                            usuario: lojaCredUsuario,
+                            senha: lojaCredSenha,
+                            nome: 'Loja / Funcionário',
+                            cargo: 'Loja / Funcionário',
+                            operadorId: 'membro_loja',
+                            lojaId: sessaoNuvem.lojaId,
+                            ativo: true,
+                          });
+                          if (!res.ok) {
+                            setErroCredNuvem(res.error || 'Erro ao salvar login da Loja.');
+                            return;
+                          }
+                          const userLimpo = res.usuario || lojaCredUsuario.trim().toLowerCase();
+                          const existeLoja = equipe.some((m) => m.id === 'membro_loja');
+                          const membroLojaAtualizado: MembroEquipe = {
+                            id: 'membro_loja',
+                            nome: 'Loja / Funcionário',
+                            cargo: 'Loja / Funcionário',
+                            usuario: userLimpo,
+                            ativo: true,
+                            comissaoPercentual: 0,
+                            permissoes: { ...PERMISSOES_LOJA_FUNCIONARIO_PADRAO },
+                            dataCadastro: obterDataLocalISO(),
+                          };
+                          onSalvarEquipe(
+                            existeLoja
+                              ? equipe.map((m) => (m.id === 'membro_loja' ? membroLojaAtualizado : m))
+                              : [...equipe, membroLojaAtualizado]
+                          );
+                          setLojaCredUsuario(userLimpo);
+                          setLojaCredSenha('');
+                          setSucessoCredNuvem(`Login da Loja "@${userLimpo}" atualizado na nuvem!`);
+                        } finally {
+                          setSalvandoCredNuvem(false);
+                        }
+                      }}
+                      className="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                    >
+                      Salvar Login da Loja
+                    </button>
+                  </div>
+
+                  {/* Acesso do Administrador */}
+                  <div className="bg-white/5 border border-sky-400/30 rounded-xl p-3.5 space-y-2.5">
+                    <div className="text-xs font-extrabold text-sky-300 flex items-center gap-1.5">
+                      <Crown size={14} />
+                      <span>Trocar Acesso do Administrador</span>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                        Usuário Admin
+                      </label>
+                      <input
+                        className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs font-mono outline-none focus:border-sky-400"
+                        value={adminCredUsuario}
+                        onChange={(e) => setAdminCredUsuario(e.target.value)}
+                        placeholder="admin"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                        Nova Senha Admin (mín. 8 chars, letras + números)
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={mostrarAdminCredSenha ? 'text' : 'password'}
+                          className="w-full px-3 py-2 pr-9 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs outline-none focus:border-sky-400"
+                          value={adminCredSenha}
+                          onChange={(e) => setAdminCredSenha(e.target.value)}
+                          placeholder="Ex.: Admin2026"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setMostrarAdminCredSenha((v) => !v)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                        >
+                          {mostrarAdminCredSenha ? <EyeOff size={14} /> : <Eye size={14} />}
+                        </button>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={salvandoCredNuvem}
+                      onClick={async () => {
+                        setErroCredNuvem('');
+                        setSucessoCredNuvem('');
+                        const pol = validarPoliticaSenha(adminCredSenha, adminCredUsuario);
+                        if (!pol.valido) {
+                          setErroCredNuvem(`Admin: ${pol.erro}`);
+                          return;
+                        }
+                        setSalvandoCredNuvem(true);
+                        try {
+                          const res = await cadastrarOuAtualizarCredencialServidor({
+                            usuario: adminCredUsuario,
+                            senha: adminCredSenha,
+                            nome: sessaoNuvem.nome || 'Administrador',
+                            cargo: 'Dono / Administrador',
+                            operadorId: 'membro_dono',
+                            lojaId: sessaoNuvem.lojaId,
+                            ativo: true,
+                          });
+                          if (!res.ok) {
+                            setErroCredNuvem(res.error || 'Erro ao atualizar Admin.');
+                            return;
+                          }
+                          setAdminCredUsuario(res.usuario || adminCredUsuario.trim().toLowerCase());
+                          setAdminCredSenha('');
+                          setSucessoCredNuvem('Credencial do Administrador atualizada com sucesso!');
+                        } finally {
+                          setSalvandoCredNuvem(false);
+                        }
+                      }}
+                      className="w-full py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                    >
+                      Atualizar Senha Admin
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             <form
               onSubmit={handleAdicionarMembro}
               className="bg-white border border-slate-200 rounded-xl p-4 space-y-3"
             >
               <div className="text-xs font-extrabold uppercase text-slate-700 flex items-center gap-1.5">
                 <Users size={14} />
-                <span>Cadastrar Técnico ou Atendente (Opcional — Dono único já vem liberado)</span>
+                <span>Cadastrar Técnico, Atendente ou Conta da Loja</span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
                 <input
@@ -470,6 +711,7 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
                   value={novoCargo}
                   onChange={(e) => setNovoCargo(e.target.value as CargoEquipe)}
                 >
+                  <option value="Loja / Funcionário">Loja / Funcionário</option>
                   <option value="Técnico">Técnico</option>
                   <option value="Atendente / Caixa">Atendente / Caixa</option>
                   <option value="Dono / Administrador">Dono / Administrador</option>

@@ -11,30 +11,30 @@ import {
 import appletConfig from '../../firebase-applet-config.json';
 
 export const FIREBASE_PROJECT_ID =
-  String(import.meta.env.VITE_FIREBASE_PROJECT_ID || appletConfig.projectId || '').trim() ||
+  String(import.meta.env?.VITE_FIREBASE_PROJECT_ID || appletConfig.projectId || '').trim() ||
   'gen-lang-client-0672680374';
 
 export const FIREBASE_DATABASE_ID =
   String(
-    import.meta.env.VITE_FIREBASE_DATABASE_ID || appletConfig.firestoreDatabaseId || ''
+    import.meta.env?.VITE_FIREBASE_DATABASE_ID || appletConfig.firestoreDatabaseId || ''
   ).trim() || 'ai-studio-9e85a6f9-5799-4312-8468-162bb462d926';
 
 const firebaseConfig = {
-  apiKey: String(import.meta.env.VITE_FIREBASE_API_KEY || appletConfig.apiKey || '').trim(),
+  apiKey: String(import.meta.env?.VITE_FIREBASE_API_KEY || appletConfig.apiKey || '').trim(),
   authDomain:
-    String(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || appletConfig.authDomain || '').trim() ||
+    String(import.meta.env?.VITE_FIREBASE_AUTH_DOMAIN || appletConfig.authDomain || '').trim() ||
     `${FIREBASE_PROJECT_ID}.firebaseapp.com`,
   projectId: FIREBASE_PROJECT_ID,
   storageBucket:
     String(
-      import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || appletConfig.storageBucket || ''
+      import.meta.env?.VITE_FIREBASE_STORAGE_BUCKET || appletConfig.storageBucket || ''
     ).trim() || `${FIREBASE_PROJECT_ID}.firebasestorage.app`,
   messagingSenderId: String(
-    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || appletConfig.messagingSenderId || ''
+    import.meta.env?.VITE_FIREBASE_MESSAGING_SENDER_ID || appletConfig.messagingSenderId || ''
   ).trim(),
-  appId: String(import.meta.env.VITE_FIREBASE_APP_ID || appletConfig.appId || '').trim(),
+  appId: String(import.meta.env?.VITE_FIREBASE_APP_ID || appletConfig.appId || '').trim(),
   measurementId: String(
-    import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || appletConfig.measurementId || ''
+    import.meta.env?.VITE_FIREBASE_MEASUREMENT_ID || appletConfig.measurementId || ''
   ).trim(),
 };
 
