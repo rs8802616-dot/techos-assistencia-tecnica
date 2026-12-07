@@ -1050,3 +1050,35 @@ test('Seguranca lockout e alvo estrito do banco Firestore ai-studio-9e85a6f9-579
   assert.ok(rules.includes('match /config_sistema/{docId}'));
   assert.ok(rules.includes('allow read, write: if false;'));
 });
+
+test('Catalogo padrao (seed + v2 + v3): todos os 40 itens possuem foto valida local', () => {
+  const raiz = path.resolve(import.meta.dirname, '..');
+  const seed = criarSeedDemonstracao();
+  const v2 = criarItensCatalogoExpandidoV2();
+  const v3 = criarItensCatalogoExpandidoV3();
+
+  assert.equal(seed.estoque.length, 40);
+  assert.equal(v2.length, 12);
+  assert.equal(v3.length, 18);
+
+  const catalogoCompleto = [...seed.estoque, ...v2, ...v3];
+  for (const item of catalogoCompleto) {
+    assert.ok(
+      item.foto && item.foto.startsWith('/imagens-padrao/'),
+      `Item ${item.id} (${item.nome}) deve possuir foto padrao local`
+    );
+    const caminhoArquivo = path.join(raiz, 'public', item.foto.replace(/^\//, ''));
+    assert.equal(
+      fs.existsSync(caminhoArquivo),
+      true,
+      `Arquivo de foto nao encontrado: ${caminhoArquivo}`
+    );
+    const bytes = new Uint8Array(fs.readFileSync(caminhoArquivo));
+    const check = validarImagemBinariaSegura(bytes);
+    assert.equal(
+      check.valido,
+      true,
+      `Foto invalida em ${caminhoArquivo}: ${check.erro || 'desconhecido'}`
+    );
+  }
+});

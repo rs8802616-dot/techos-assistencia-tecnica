@@ -40,11 +40,18 @@ export const CHAVES_BANCO_LOCAL = {
   SESSAO_MEMBRO_ID: 'sessao_membro_id',
   INICIALIZADO: 'inicializado',
   FOTOS_PADRAO_APLICADAS: 'fotos_padrao_v1_aplicadas',
+  FOTOS_PADRAO_V2_APLICADAS: 'fotos_padrao_v2_aplicadas',
   CATALOGO_EXPANDIDO_V2_APLICADO: 'catalogo_expandido_v2_aplicado',
   CATALOGO_EXPANDIDO_V3_APLICADO: 'catalogo_expandido_v3_aplicado',
 } as const;
 
 export const FOTOS_PADRAO_ESTOQUE: Record<string, string> = {
+  'TEL-IP11-INC': '/imagens-padrao/tela-lcd-iphone-11.jpg',
+  'BAT-IP11-OR': '/imagens-padrao/bateria-iphone-11.jpg',
+  'SSD-480-SATA': '/imagens-padrao/ssd-480gb-sata.jpg',
+  'CAB-USBC-20W': '/imagens-padrao/cabo-usbc-lightning.jpg',
+  'CAR-20W-PD': '/imagens-padrao/carregador-turbo-20w.jpg',
+  'PEL-3D-UN': '/imagens-padrao/pelicula-vidro-3d.jpg',
   'CON-TYPEC-UN': '/imagens-padrao/conector-usbc-samsung.jpg',
   'TEL-A54-OLED': '/imagens-padrao/tela-oled-galaxy-a54.jpg',
   'SRV-TROCA-TELA': '/imagens-padrao/servico-troca-tela.jpg',
@@ -82,6 +89,12 @@ export const FOTOS_PADRAO_ESTOQUE: Record<string, string> = {
 };
 
 const FOTOS_PADRAO_POR_ID: Record<string, string> = {
+  est_1: '/imagens-padrao/tela-lcd-iphone-11.jpg',
+  est_3: '/imagens-padrao/bateria-iphone-11.jpg',
+  est_5: '/imagens-padrao/ssd-480gb-sata.jpg',
+  est_6: '/imagens-padrao/cabo-usbc-lightning.jpg',
+  est_7: '/imagens-padrao/carregador-turbo-20w.jpg',
+  est_8: '/imagens-padrao/pelicula-vidro-3d.jpg',
   est_4: '/imagens-padrao/conector-usbc-samsung.jpg',
   est_2: '/imagens-padrao/tela-oled-galaxy-a54.jpg',
   est_9: '/imagens-padrao/servico-troca-tela.jpg',
@@ -859,6 +872,7 @@ export function criarSeedDemonstracao(): {
       precoVenda: 240,
       fornecedor: 'Distribuidora TechPeças',
       garantiaDias: 90,
+      foto: FOTOS_PADRAO_ESTOQUE['TEL-IP11-INC'],
       ativo: true,
       criadoEm: ontem,
       atualizadoEm: ontem,
@@ -897,6 +911,7 @@ export function criarSeedDemonstracao(): {
       precoCusto: 68,
       precoVenda: 160,
       garantiaDias: 90,
+      foto: FOTOS_PADRAO_ESTOQUE['BAT-IP11-OR'],
       ativo: true,
       criadoEm: ontem,
       atualizadoEm: ontem,
@@ -934,6 +949,7 @@ export function criarSeedDemonstracao(): {
       precoCusto: 155,
       precoVenda: 290,
       garantiaDias: 180,
+      foto: FOTOS_PADRAO_ESTOQUE['SSD-480-SATA'],
       ativo: true,
       criadoEm: ontem,
       atualizadoEm: ontem,
@@ -952,6 +968,7 @@ export function criarSeedDemonstracao(): {
       precoCusto: 18,
       precoVenda: 49.9,
       garantiaDias: 30,
+      foto: FOTOS_PADRAO_ESTOQUE['CAB-USBC-20W'],
       ativo: true,
       criadoEm: ontem,
       atualizadoEm: ontem,
@@ -970,6 +987,7 @@ export function criarSeedDemonstracao(): {
       precoCusto: 26,
       precoVenda: 79.9,
       garantiaDias: 90,
+      foto: FOTOS_PADRAO_ESTOQUE['CAR-20W-PD'],
       ativo: true,
       criadoEm: ontem,
       atualizadoEm: ontem,
@@ -988,6 +1006,7 @@ export function criarSeedDemonstracao(): {
       precoCusto: 4.5,
       precoVenda: 29.9,
       garantiaDias: 0,
+      foto: FOTOS_PADRAO_ESTOQUE['PEL-3D-UN'],
       ativo: true,
       criadoEm: ontem,
       atualizadoEm: ontem,
@@ -1682,6 +1701,7 @@ export function inicializarBancoLocalSeNecessario(): EstadoInicialBanco {
     salvarJsonStorage(CHAVES_BANCO_LOCAL.LOGS, logsAuditoria);
     salvarJsonStorage(CHAVES_BANCO_LOCAL.INICIALIZADO, true);
     salvarJsonStorage(CHAVES_BANCO_LOCAL.FOTOS_PADRAO_APLICADAS, true);
+    salvarJsonStorage(CHAVES_BANCO_LOCAL.FOTOS_PADRAO_V2_APLICADAS, true);
     salvarJsonStorage(CHAVES_BANCO_LOCAL.CATALOGO_EXPANDIDO_V2_APLICADO, true);
     salvarJsonStorage(CHAVES_BANCO_LOCAL.CATALOGO_EXPANDIDO_V3_APLICADO, true);
 
@@ -1705,10 +1725,15 @@ export function inicializarBancoLocalSeNecessario(): EstadoInicialBanco {
     CHAVES_BANCO_LOCAL.FOTOS_PADRAO_APLICADAS,
     false
   );
-  if (!fotosPadraoAplicadas && estoqueCarregado.length > 0) {
+  const fotosPadraoV2Aplicadas = lerJsonStorage<boolean>(
+    CHAVES_BANCO_LOCAL.FOTOS_PADRAO_V2_APLICADAS,
+    false
+  );
+  if ((!fotosPadraoAplicadas || !fotosPadraoV2Aplicadas) && estoqueCarregado.length > 0) {
     estoqueCarregado = preencherFotosPadraoEstoque(estoqueCarregado);
     salvarJsonStorage(CHAVES_BANCO_LOCAL.ESTOQUE, estoqueCarregado);
     salvarJsonStorage(CHAVES_BANCO_LOCAL.FOTOS_PADRAO_APLICADAS, true);
+    salvarJsonStorage(CHAVES_BANCO_LOCAL.FOTOS_PADRAO_V2_APLICADAS, true);
   }
   const catalogoExpandidoAplicado = lerJsonStorage<boolean>(
     CHAVES_BANCO_LOCAL.CATALOGO_EXPANDIDO_V2_APLICADO,
@@ -2045,6 +2070,7 @@ export async function restaurarBackupCompleto(backup: BackupAssistencia): Promis
   salvarJsonStorage(CHAVES_BANCO_LOCAL.LOGS, logsFinal);
   salvarJsonStorage(CHAVES_BANCO_LOCAL.INICIALIZADO, true);
   salvarJsonStorage(CHAVES_BANCO_LOCAL.FOTOS_PADRAO_APLICADAS, true);
+  salvarJsonStorage(CHAVES_BANCO_LOCAL.FOTOS_PADRAO_V2_APLICADAS, true);
   salvarJsonStorage(CHAVES_BANCO_LOCAL.CATALOGO_EXPANDIDO_V2_APLICADO, true);
   salvarJsonStorage(CHAVES_BANCO_LOCAL.CATALOGO_EXPANDIDO_V3_APLICADO, true);
 
@@ -2088,6 +2114,7 @@ export async function limparParaUsoLimpo(configAtual: ConfigAssistencia, equipeA
   salvarJsonStorage(CHAVES_BANCO_LOCAL.LOGS, []);
   salvarJsonStorage(CHAVES_BANCO_LOCAL.INICIALIZADO, true);
   salvarJsonStorage(CHAVES_BANCO_LOCAL.FOTOS_PADRAO_APLICADAS, true);
+  salvarJsonStorage(CHAVES_BANCO_LOCAL.FOTOS_PADRAO_V2_APLICADAS, true);
   salvarJsonStorage(CHAVES_BANCO_LOCAL.CATALOGO_EXPANDIDO_V2_APLICADO, true);
   salvarJsonStorage(CHAVES_BANCO_LOCAL.CATALOGO_EXPANDIDO_V3_APLICADO, true);
 

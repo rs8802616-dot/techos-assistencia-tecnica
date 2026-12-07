@@ -56,6 +56,7 @@ import {
   exportarBackupCompleto,
   inicializarBancoLocalSeNecessario,
   limparParaUsoLimpo,
+  preencherFotosPadraoEstoque,
   restaurarBackupCompleto,
   validarEstruturaBackup,
 } from './lib/localDatabase';
@@ -363,7 +364,9 @@ export default function App() {
           );
         }
         if (remotos.clientes.length > 0) setClientes(remotos.clientes);
-        if (remotos.estoque.length > 0) setEstoque(remotos.estoque);
+        if (remotos.estoque.length > 0) {
+          setEstoque(preencherFotosPadraoEstoque(remotos.estoque));
+        }
         if (remotos.ordens.length > 0) setOrdens(remotos.ordens);
         if (remotos.orcamentos.length > 0) setOrcamentos(remotos.orcamentos);
         if (remotos.vendas.length > 0) setVendas(remotos.vendas);
