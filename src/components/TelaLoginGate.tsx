@@ -1,13 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import {
-  Crown,
-  Eye,
-  EyeOff,
-  RefreshCw,
-  ShieldCheck,
-  Store,
-  Wrench,
-} from 'lucide-react';
+import { Eye, EyeOff, RefreshCw, Wrench } from 'lucide-react';
 import { MembroEquipe } from '../types';
 import {
   MAX_TENTATIVAS_LOGIN,
@@ -17,34 +9,32 @@ import {
 } from '../utils/security';
 import {
   SessaoServidor,
+  autenticarMasterServidor,
   checarStatusLockoutServidor,
   consultarStatusAuth,
-  inicializarAdminNuvem,
   loginServidor,
   obterLojaIdAtual,
   redefinirSenhaRevogadaServidor,
   salvarLojaIdAtual,
 } from '../lib/authClient';
-import { FIREBASE_DATABASE_ID, FIREBASE_PROJECT_ID } from '../lib/firebase';
 
 interface TelaLoginGateProps {
   equipe: MembroEquipe[];
   nomeLoja: string;
   logoBase64?: string;
   servidorConfigurado: boolean;
-  precisaSetupInicial: boolean;
   erroConexaoServidor?: boolean;
   onRevalidarServidor?: () => Promise<void>;
+  isMasterMode?: boolean;
   lojaSenhaRevogadaInicial?: boolean;
   lojaUsuarioRevogadoInicial?: string | null;
   avisoSessaoEncerrada?: string;
   onLimparAvisoSessaoEncerrada?: () => void;
   onLoginServidorSucesso: (sessao: SessaoServidor) => void;
   onLoginLocalSucesso: (membro: MembroEquipe) => void;
-  onSetupConcluido?: () => void;
 }
 
-function BarraForcaSenha({ senha, temaEscuro }: { senha: string; temaEscuro?: boolean }) {
+function BarraForcaSenha({ senha }: { senha: string }) {
   if (!senha) return null;
   const res = avaliarForcaSenha(senha);
   return (
@@ -57,24 +47,13 @@ function BarraForcaSenha({ senha, temaEscuro }: { senha: string; temaEscuro?: bo
               flex: 1,
               height: '4px',
               borderRadius: '999px',
-              background:
-                res.pontos >= step
-                  ? res.cor
-                  : temaEscuro
-                    ? 'rgba(255,255,255,0.12)'
-                    : '#e2e8f0',
+              background: res.pontos >= step ? res.cor : '#e2e8f0',
               transition: 'background 0.2s ease',
             }}
           />
         ))}
       </div>
-      <div
-        style={{
-          fontSize: '0.72rem',
-          fontWeight: 700,
-          color: res.cor,
-        }}
-      >
+      <div style={{ fontSize: '0.72rem', fontWeight: 700, color: res.cor }}>
         Força da senha: {res.label}
       </div>
     </div>
@@ -86,22 +65,17 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
   nomeLoja,
   logoBase64,
   servidorConfigurado,
-  precisaSetupInicial,
   erroConexaoServidor = false,
   onRevalidarServidor,
+  isMasterMode = false,
   lojaSenhaRevogadaInicial = false,
   lojaUsuarioRevogadoInicial = null,
   avisoSessaoEncerrada = '',
   onLimparAvisoSessaoEncerrada,
   onLoginServidorSucesso,
   onLoginLocalSucesso,
-  onSetupConcluido,
 }) => {
-  const [lojaIdInput, setLojaIdInput] = useState<string>(() => obterLojaIdAtual());
-  const [mostrarTenant, setMostrarTenant] = useState(false);
-  const [precisaSetup, setPrecisaSetup] = useState(precisaSetupInicial);
-  const [verLoginDireto, setVerLoginDireto] = useState(false);
-  const [perfilVisual, setPerfilVisual] = useState<'loja' | 'admin'>('loja');
+  const [lojaId] = useState<string>(() => obterLojaIdAtual());
   const [erroConexaoLocal, setErroConexaoLocal] = useState(erroConexaoServidor);
 
   // Redefinição de senha revogada da loja
@@ -113,24 +87,10 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
   const [novaSenhaRevogada, setNovaSenhaRevogada] = useState('');
   const [confirmarSenhaRevogada, setConfirmarSenhaRevogada] = useState('');
 
-  // Login diário na nuvem
+  // Login e senha
   const [usuarioLogin, setUsuarioLogin] = useState('');
   const [senhaLogin, setSenhaLogin] = useState('');
   const [mostrarSenhaLogin, setMostrarSenhaLogin] = useState(false);
-
-  // Primeiro acesso (Wizard Admin + Login da Loja opcional)
-  const [setupNomeLoja, setSetupNomeLoja] = useState(nomeLoja || 'Minha Assistência Técnica');
-  const [setupAdminNome, setSetupAdminNome] = useState('Administrador');
-  const [setupAdminUsuario, setSetupAdminUsuario] = useState('admin');
-  const [setupAdminSenha, setSetupAdminSenha] = useState('');
-  const [setupAdminConfirmar, setSetupAdminConfirmar] = useState('');
-  const [mostrarSetupAdminSenha, setMostrarSetupAdminSenha] = useState(false);
-
-  const [criarLojaNoSetup, setCriarLojaNoSetup] = useState(true);
-  const [setupLojaUsuario, setSetupLojaUsuario] = useState('loja');
-  const [setupLojaSenha, setSetupLojaSenha] = useState('');
-  const [setupLojaConfirmar, setSetupLojaConfirmar] = useState('');
-  const [mostrarSetupLojaSenha, setMostrarSetupLojaSenha] = useState(false);
 
   // Lockout, reconexão e feedback
   const [carregando, setCarregando] = useState(false);
@@ -140,10 +100,6 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
   const [avisoDesbloqueio, setAvisoDesbloqueio] = useState('');
   const [segundosLockout, setSegundosLockout] = useState(0);
   const [tentativasFalhas, setTentativasFalhas] = useState(0);
-
-  useEffect(() => {
-    setPrecisaSetup(precisaSetupInicial);
-  }, [precisaSetupInicial]);
 
   useEffect(() => {
     setErroConexaoLocal(erroConexaoServidor);
@@ -172,12 +128,11 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
 
   useEffect(() => {
     let ativo = true;
-    consultarStatusAuth(lojaIdInput)
+    consultarStatusAuth(lojaId)
       .then((res) => {
         if (!ativo) return;
         setErroConexaoLocal(Boolean(res.erroConexao));
         if (res.ok) {
-          setPrecisaSetup(Boolean(res.precisaSetup));
           setLojaSenhaRevogada(Boolean(res.lojaSenhaRevogada));
           if (res.lojaUsuarioRevogado) {
             setLojaUsuarioRevogado(res.lojaUsuarioRevogado);
@@ -188,7 +143,7 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
     return () => {
       ativo = false;
     };
-  }, [lojaIdInput]);
+  }, [lojaId]);
 
   const formatarCronometro = (segs: number) => {
     const min = Math.floor(segs / 60);
@@ -204,15 +159,14 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
       if (onRevalidarServidor) {
         await onRevalidarServidor();
       }
-      const res = await consultarStatusAuth(lojaIdInput);
+      const res = await consultarStatusAuth(lojaId);
       setErroConexaoLocal(Boolean(res.erroConexao));
       if (res.ok && res.servidorConfigurado) {
-        setPrecisaSetup(Boolean(res.precisaSetup));
         setLojaSenhaRevogada(Boolean(res.lojaSenhaRevogada));
         if (res.lojaUsuarioRevogado) {
           setLojaUsuarioRevogado(res.lojaUsuarioRevogado);
         }
-        setAvisoDesbloqueio('✅ Conexão com o servidor em nuvem restabelecida!');
+        setAvisoDesbloqueio('✅ Conexão com o servidor restabelecida!');
       } else {
         setErro('Ainda sem resposta do servidor em nuvem. Tente novamente em instantes.');
       }
@@ -228,13 +182,13 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
     try {
       const res = await checarStatusLockoutServidor({
         usuario: usuarioLogin.trim(),
-        lojaId: lojaIdInput,
+        lojaId,
       });
       if (res.ok && !res.bloqueado && Number(res.segundosRestantes || 0) <= 0) {
         setSegundosLockout(0);
         setTentativasFalhas(0);
         setAvisoDesbloqueio(
-          '✅ Bloqueio liberado pelo Administrador! Você já pode digitar sua senha e entrar.'
+          '✅ Bloqueio liberado! Você já pode digitar sua senha e entrar.'
         );
       } else if (res.segundosRestantes && res.segundosRestantes > 0) {
         setSegundosLockout(res.segundosRestantes);
@@ -249,66 +203,7 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
     }
   };
 
-  const handleSubmitSetup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErro('');
-
-    const polAdmin = validarPoliticaSenha(setupAdminSenha, setupAdminUsuario);
-    if (!polAdmin.valido) {
-      setErro(`Administrador: ${polAdmin.erro}`);
-      return;
-    }
-    if (setupAdminSenha.trim() !== setupAdminConfirmar.trim()) {
-      setErro('Administrador: a confirmação da senha não confere.');
-      return;
-    }
-
-    if (criarLojaNoSetup) {
-      if (!setupLojaUsuario.trim() || setupLojaUsuario.trim().length < 3) {
-        setErro('Informe um usuário válido (mín. 3 caracteres) para o Login da Loja.');
-        return;
-      }
-      if (setupLojaUsuario.trim().toLowerCase() === setupAdminUsuario.trim().toLowerCase()) {
-        setErro('O usuário da Loja/Funcionário deve ser diferente do usuário do Administrador.');
-        return;
-      }
-      const polLoja = validarPoliticaSenha(setupLojaSenha, setupLojaUsuario);
-      if (!polLoja.valido) {
-        setErro(`Login da Loja: ${polLoja.erro}`);
-        return;
-      }
-      if (setupLojaSenha.trim() !== setupLojaConfirmar.trim()) {
-        setErro('Login da Loja: a confirmação da senha não confere.');
-        return;
-      }
-    }
-
-    setCarregando(true);
-    try {
-      salvarLojaIdAtual(lojaIdInput);
-      const res = await inicializarAdminNuvem({
-        nome: setupAdminNome.trim() || 'Administrador',
-        usuario: setupAdminUsuario,
-        senha: setupAdminSenha,
-        lojaId: lojaIdInput,
-        lojaNome: setupNomeLoja.trim() || nomeLoja,
-        ...(criarLojaNoSetup
-          ? { lojaUsuario: setupLojaUsuario, lojaSenha: setupLojaSenha }
-          : {}),
-      });
-      if (!res.ok || !res.sessao) {
-        setErro(res.error || 'Não foi possível concluir a configuração inicial.');
-        return;
-      }
-      onLimparAvisoSessaoEncerrada?.();
-      onSetupConcluido?.();
-      onLoginServidorSucesso(res.sessao);
-    } finally {
-      setCarregando(false);
-    }
-  };
-
-  const handleSubmitLoginNuvem = async (e: React.FormEvent) => {
+  const handleSubmitLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (segundosLockout > 0) return;
     setErro('');
@@ -316,11 +211,39 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
     setCarregando(true);
 
     try {
-      salvarLojaIdAtual(lojaIdInput);
+      salvarLojaIdAtual(lojaId);
+
+      if (isMasterMode) {
+        const resMaster = await autenticarMasterServidor({
+          usuario: usuarioLogin,
+          senha: senhaLogin,
+          lojaId,
+        });
+        if (resMaster.ok && resMaster.sessao) {
+          setSenhaLogin('');
+          setTentativasFalhas(0);
+          setSegundosLockout(0);
+          setErroConexaoLocal(false);
+          onLimparAvisoSessaoEncerrada?.();
+          onLoginServidorSucesso(resMaster.sessao);
+          return;
+        }
+        if (typeof resMaster.tentativas === 'number' && resMaster.tentativas > 0) {
+          setTentativasFalhas(resMaster.tentativas);
+        } else if (!resMaster.erroConexao) {
+          setTentativasFalhas((prev) => prev + 1);
+        }
+        if (resMaster.bloqueado && resMaster.segundosRestantes) {
+          setSegundosLockout(resMaster.segundosRestantes);
+        }
+        setErro(resMaster.error || 'Login ou senha do Programador incorretos.');
+        return;
+      }
+
       const res = await loginServidor({
         usuario: usuarioLogin,
         senha: senhaLogin,
-        lojaId: lojaIdInput,
+        lojaId,
       });
 
       if (res.senhaRevogada) {
@@ -344,7 +267,6 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
         return;
       }
 
-      // Somente se o servidor estiver genuinamente indisponível (offline/dev sem env), valida senha criptografada local
       if (res.servidorConfigurado === false) {
         setErroConexaoLocal(true);
         const userNorm = usuarioLogin.trim().toLowerCase();
@@ -365,7 +287,7 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
           }
         }
         setErro(
-          '⚠️ Não foi possível validar no servidor em nuvem. Clique em "Tentar Reconectar" ou acesse pelo link oficial online.'
+          '⚠️ Não foi possível validar no servidor em nuvem. Clique em "Tentar Reconectar".'
         );
         return;
       }
@@ -400,11 +322,11 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
 
     setCarregando(true);
     try {
-      salvarLojaIdAtual(lojaIdInput);
+      salvarLojaIdAtual(lojaId);
       const res = await redefinirSenhaRevogadaServidor({
         usuario: alvoUser,
         novaSenha: novaSenhaRevogada,
-        lojaId: lojaIdInput,
+        lojaId,
       });
       if (!res.ok || !res.sessao) {
         setErro(res.error || 'Não foi possível cadastrar a nova senha da loja.');
@@ -421,26 +343,20 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
     }
   };
 
-  const mostrarSetupWizard = precisaSetup && !verLoginDireto && !modoRedefinirRevogada;
-  const isRevokedTheme = !mostrarSetupWizard && modoRedefinirRevogada;
-  const isAdminTheme = !mostrarSetupWizard && !isRevokedTheme && perfilVisual === 'admin';
+  const isRevokedTheme = !isMasterMode && modoRedefinirRevogada;
   const exibirAvisoConexao = erroConexaoLocal || !servidorConfigurado;
 
-  const tituloCabecalho = mostrarSetupWizard
-    ? 'Primeiro Acesso — Criar Login e Senha'
+  const tituloCabecalho = isMasterMode
+    ? 'Portal Master — Programador'
     : isRevokedTheme
       ? 'Cadastrar Nova Senha'
-      : isAdminTheme
-        ? 'Portal Admin — Gestão Total'
-        : nomeLoja || 'TechOS — Assistência Técnica';
+      : nomeLoja || 'TechOS — Assistência Técnica';
 
-  const subtituloCabecalho = mostrarSetupWizard
-    ? 'Cadastre a senha do Administrador e da Loja / Funcionário'
+  const subtituloCabecalho = isMasterMode
+    ? 'Acesso exclusivo do Programador'
     : isRevokedTheme
       ? `${nomeLoja || 'Assistência'} • Redefinição liberada pelo Administrador`
-      : isAdminTheme
-        ? 'Acesso completo • Financeiro, Estoque & Segurança'
-        : 'Acesso da Loja (Vendas & OS) • Identifique-se para continuar';
+      : 'Identifique-se para continuar';
 
   return (
     <div
@@ -450,7 +366,7 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
         width: '100vw',
         height: '100vh',
         minHeight: '100dvh',
-        background: isAdminTheme ? '#030508' : '#090d16',
+        background: isMasterMode ? '#030508' : '#090d16',
         zIndex: 999999,
         display: 'flex',
         alignItems: 'center',
@@ -460,12 +376,12 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
         overflowY: 'auto',
       }}
     >
-      {/* Background decorativo interno 100% opaco (formato original TelaLogin.tsx) */}
+      {/* Background decorativo interno 100% opaco */}
       <div
         style={{
           position: 'absolute',
           inset: 0,
-          background: isAdminTheme
+          background: isMasterMode
             ? 'radial-gradient(circle at 50% 20%, rgba(217, 119, 6, 0.18) 0%, #030508 75%)'
             : 'radial-gradient(circle at 50% 20%, #1e293b 0%, #090d16 80%)',
           pointerEvents: 'none',
@@ -475,14 +391,14 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
       <div
         style={{
           position: 'relative',
-          background: isAdminTheme ? '#0b0f19' : '#ffffff',
+          background: isMasterMode ? '#0b0f19' : '#ffffff',
           width: '100%',
-          maxWidth: mostrarSetupWizard ? '520px' : '460px',
+          maxWidth: '440px',
           borderRadius: '24px',
-          boxShadow: isAdminTheme
+          boxShadow: isMasterMode
             ? '0 25px 80px rgba(0, 0, 0, 0.9), 0 0 35px rgba(245, 158, 11, 0.18)'
             : '0 25px 70px rgba(0, 0, 0, 0.7)',
-          border: isAdminTheme ? '2px solid #d97706' : '1px solid #334155',
+          border: isMasterMode ? '2px solid #d97706' : '1px solid #334155',
           overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
@@ -492,12 +408,12 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
         {/* CABEÇALHO GRADIENTE CENTRALIZADO */}
         <div
           style={{
-            background: isAdminTheme
+            background: isMasterMode
               ? 'linear-gradient(135deg, #b45309 0%, #f59e0b 50%, #92400e 100%)'
               : isRevokedTheme
                 ? 'linear-gradient(135deg, #7c3aed 0%, #5b21b6 100%)'
                 : 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)',
-            padding: mostrarSetupWizard ? '24px 26px 20px 26px' : '30px 26px 22px 26px',
+            padding: '32px 26px 24px 26px',
             color: '#ffffff',
             textAlign: 'center',
           }}
@@ -506,27 +422,27 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
             style={{
               width: '72px',
               height: '72px',
-              margin: '0 auto 12px auto',
-              background: isAdminTheme
+              margin: '0 auto 14px auto',
+              background: isMasterMode
                 ? 'rgba(0, 0, 0, 0.32)'
                 : isRevokedTheme
                   ? 'rgba(255, 255, 255, 0.2)'
                   : '#ffffff',
               borderRadius: '20px',
-              border: isAdminTheme
+              border: isMasterMode
                 ? '1.5px solid rgba(254, 243, 199, 0.5)'
                 : '2px solid rgba(255, 255, 255, 0.55)',
-              padding: isAdminTheme || isRevokedTheme || !logoBase64 ? 0 : '6px',
+              padding: isMasterMode || isRevokedTheme || !logoBase64 ? 0 : '6px',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               fontSize: '2.1rem',
               overflow: 'hidden',
               boxShadow: '0 10px 24px rgba(0,0,0,0.22)',
-              color: isAdminTheme || isRevokedTheme ? '#ffffff' : '#0284c7',
+              color: isMasterMode || isRevokedTheme ? '#ffffff' : '#0284c7',
             }}
           >
-            {isAdminTheme ? (
+            {isMasterMode ? (
               '👑'
             ) : isRevokedTheme ? (
               '🔑'
@@ -542,7 +458,7 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
           </div>
           <h1
             style={{
-              fontSize: '1.42rem',
+              fontSize: '1.45rem',
               fontWeight: 900,
               margin: 0,
               letterSpacing: '-0.02em',
@@ -553,7 +469,7 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
           </h1>
           <p
             style={{
-              fontSize: '0.84rem',
+              fontSize: '0.86rem',
               margin: '6px 0 0 0',
               opacity: 0.94,
               fontWeight: 600,
@@ -564,207 +480,8 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
         </div>
 
         {/* CORPO */}
-        <div style={{ padding: mostrarSetupWizard ? '22px 24px' : '26px 24px' }}>
-          {mostrarSetupWizard ? (
-            <form onSubmit={handleSubmitSetup} className="space-y-4">
-              {/* Bloco 1: Dono / Administrador */}
-              <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/80 space-y-3">
-                <div className="flex items-center gap-2 font-extrabold text-sm text-slate-900">
-                  <Crown size={16} className="text-amber-500" />
-                  <span>1. Dono / Administrador (Acesso Total)</span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="rotulo-campo">Nome da Assistência</label>
-                    <input
-                      className="input-modal"
-                      value={setupNomeLoja}
-                      onChange={(e) => setSetupNomeLoja(e.target.value)}
-                      required
-                    />
-                  </div>
-                  <div>
-                    <label className="rotulo-campo">Nome do Administrador</label>
-                    <input
-                      className="input-modal"
-                      value={setupAdminNome}
-                      onChange={(e) => setSetupAdminNome(e.target.value)}
-                      required
-                    />
-                  </div>
-                  <div>
-                    <label className="rotulo-campo">Usuário Admin (login)</label>
-                    <input
-                      className="input-modal font-mono text-xs"
-                      value={setupAdminUsuario}
-                      onChange={(e) => setSetupAdminUsuario(e.target.value)}
-                      placeholder="admin"
-                      autoCapitalize="none"
-                      required
-                    />
-                  </div>
-                  <div>
-                    <label className="rotulo-campo">Senha Admin (mín. 8 + letras e nº)</label>
-                    <div className="relative">
-                      <input
-                        type={mostrarSetupAdminSenha ? 'text' : 'password'}
-                        className="input-modal pr-9"
-                        value={setupAdminSenha}
-                        onChange={(e) => setSetupAdminSenha(e.target.value)}
-                        placeholder="Ex.: Admin2026"
-                        required
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setMostrarSetupAdminSenha((v) => !v)}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-                      >
-                        {mostrarSetupAdminSenha ? <EyeOff size={15} /> : <Eye size={15} />}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="rotulo-campo">Confirmar Senha Admin</label>
-                  <input
-                    type={mostrarSetupAdminSenha ? 'text' : 'password'}
-                    className="input-modal"
-                    value={setupAdminConfirmar}
-                    onChange={(e) => setSetupAdminConfirmar(e.target.value)}
-                    placeholder="Repita exatamente a senha do Administrador"
-                    required
-                  />
-                  <BarraForcaSenha senha={setupAdminSenha} />
-                </div>
-              </div>
-
-              {/* Bloco 2: Login da Loja / Funcionário */}
-              <div className="p-4 rounded-2xl border border-sky-200 bg-sky-50/50 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 font-extrabold text-sm text-sky-950">
-                    <Store size={16} className="text-sky-600" />
-                    <span>2. Login da Loja / Funcionário</span>
-                  </div>
-                  <label className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-900 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={criarLojaNoSetup}
-                      onChange={(e) => setCriarLojaNoSetup(e.target.checked)}
-                    />
-                    <span>Criar agora</span>
-                  </label>
-                </div>
-
-                {criarLojaNoSetup && (
-                  <>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div>
-                        <label className="rotulo-campo">Usuário da Loja (login)</label>
-                        <input
-                          className="input-modal font-mono text-xs"
-                          value={setupLojaUsuario}
-                          onChange={(e) => setSetupLojaUsuario(e.target.value)}
-                          placeholder="loja"
-                          autoCapitalize="none"
-                          required
-                        />
-                      </div>
-                      <div>
-                        <label className="rotulo-campo">Senha da Loja (mín. 8 + letras e nº)</label>
-                        <div className="relative">
-                          <input
-                            type={mostrarSetupLojaSenha ? 'text' : 'password'}
-                            className="input-modal pr-9"
-                            value={setupLojaSenha}
-                            onChange={(e) => setSetupLojaSenha(e.target.value)}
-                            placeholder="Ex.: Loja2026"
-                            required
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setMostrarSetupLojaSenha((v) => !v)}
-                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-                          >
-                            {mostrarSetupLojaSenha ? <EyeOff size={15} /> : <Eye size={15} />}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                    <div>
-                      <label className="rotulo-campo">Confirmar Senha da Loja</label>
-                      <input
-                        type={mostrarSetupLojaSenha ? 'text' : 'password'}
-                        className="input-modal"
-                        value={setupLojaConfirmar}
-                        onChange={(e) => setSetupLojaConfirmar(e.target.value)}
-                        placeholder="Repita a senha da Loja"
-                        required
-                      />
-                      <BarraForcaSenha senha={setupLojaSenha} />
-                    </div>
-                    <p className="text-[11px] text-sky-950 leading-relaxed">
-                      <b>Funcionário faz vendas e serviços:</b> PDV Balcão, OS, Orçamentos, Clientes
-                      e Caixa. <b>Sem acesso a:</b> lucro, custos, despesas, relatórios e
-                      configurações.
-                    </p>
-                  </>
-                )}
-              </div>
-
-              {erro && (
-                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold">
-                  ⚠️ {erro}
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={carregando}
-                style={{
-                  background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)',
-                  color: '#ffffff',
-                  border: 'none',
-                  padding: '14px',
-                  borderRadius: '12px',
-                  fontWeight: 800,
-                  fontSize: '0.96rem',
-                  cursor: carregando ? 'wait' : 'pointer',
-                  boxShadow: '0 6px 18px rgba(2, 132, 199, 0.35)',
-                  width: '100%',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '8px',
-                }}
-              >
-                <ShieldCheck size={18} />
-                <span>{carregando ? 'Salvando com PBKDF2...' : 'Criar Acessos e Entrar'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setErro('');
-                  setVerLoginDireto(true);
-                }}
-                style={{
-                  width: '100%',
-                  background: 'transparent',
-                  border: 'none',
-                  color: '#0369a1',
-                  fontSize: '0.82rem',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  textAlign: 'center',
-                  paddingTop: '2px',
-                }}
-              >
-                Já cadastrei meu login e senha → Ir para o Login
-              </button>
-            </form>
-          ) : modoRedefinirRevogada ? (
+        <div style={{ padding: '26px 24px' }}>
+          {isRevokedTheme ? (
             <form
               onSubmit={handleSubmitRedefinirRevogada}
               style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}
@@ -782,9 +499,9 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
                 }}
               >
                 🔐 A senha da conta{' '}
-                <b>@{lojaUsuarioRevogado || usuarioLogin.trim() || 'loja'}</b> foi revogada pelo
-                Administrador para recuperação de acesso. Cadastre abaixo sua <b>Nova Senha</b>{' '}
-                (mínimo 8 caracteres com letras e números).
+                <b>@{lojaUsuarioRevogado || usuarioLogin.trim() || 'loja'}</b> foi revogada para
+                recadastramento. Defina abaixo sua <b>Nova Senha</b> (mínimo 8 caracteres com letras
+                e números).
               </div>
 
               <div>
@@ -802,7 +519,7 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
                 <input
                   type={mostrarSenhaLogin ? 'text' : 'password'}
                   autoComplete="new-password"
-                  placeholder="Digite a nova senha da loja (ex.: Loja2026)"
+                  placeholder="Digite a nova senha da loja"
                   value={novaSenhaRevogada}
                   onChange={(e) => setNovaSenhaRevogada(e.target.value)}
                   minLength={8}
@@ -926,74 +643,9 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
             </form>
           ) : (
             <form
-              onSubmit={handleSubmitLoginNuvem}
+              onSubmit={handleSubmitLogin}
               style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}
             >
-              {/* Seletor discreto Loja vs Portal Administrador */}
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: '1fr 1fr',
-                  gap: '6px',
-                  padding: '4px',
-                  borderRadius: '12px',
-                  background: isAdminTheme ? '#161f30' : '#f1f5f9',
-                  border: isAdminTheme ? '1px solid #475569' : '1px solid #e2e8f0',
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPerfilVisual('loja');
-                    setErro('');
-                  }}
-                  style={{
-                    padding: '9px 10px',
-                    borderRadius: '9px',
-                    border: 'none',
-                    fontSize: '0.78rem',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '6px',
-                    background: !isAdminTheme ? '#ffffff' : 'transparent',
-                    color: !isAdminTheme ? '#0369a1' : '#94a3b8',
-                    boxShadow: !isAdminTheme ? '0 1px 4px rgba(0,0,0,0.08)' : 'none',
-                  }}
-                >
-                  <Store size={14} />
-                  <span>Loja / Funcionário</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPerfilVisual('admin');
-                    setErro('');
-                  }}
-                  style={{
-                    padding: '9px 10px',
-                    borderRadius: '9px',
-                    border: 'none',
-                    fontSize: '0.78rem',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '6px',
-                    background: isAdminTheme ? '#b45309' : 'transparent',
-                    color: isAdminTheme ? '#ffffff' : '#64748b',
-                    boxShadow: isAdminTheme ? '0 1px 6px rgba(217,119,6,0.35)' : 'none',
-                  }}
-                >
-                  <Crown size={14} />
-                  <span>Portal Admin</span>
-                </button>
-              </div>
-
-              {/* Aviso de conexão quando servidor em nuvem oscilar (sem nunca remover login/senha) */}
               {exibirAvisoConexao && (
                 <div
                   style={{
@@ -1036,47 +688,7 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
                 </div>
               )}
 
-              {/* Atalho para primeiro acesso quando ainda não há admin criado na nuvem */}
-              {precisaSetup && (
-                <div
-                  style={{
-                    background: '#f0f9ff',
-                    border: '1px solid #bae6fd',
-                    borderRadius: '12px',
-                    padding: '11px 13px',
-                    color: '#0c4a6e',
-                    fontSize: '0.8rem',
-                    fontWeight: 700,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '6px',
-                  }}
-                >
-                  <span>🆕 Primeiro acesso: nenhuma senha cadastrada ainda na nuvem.</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setErro('');
-                      setVerLoginDireto(false);
-                    }}
-                    style={{
-                      background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)',
-                      color: '#ffffff',
-                      border: 'none',
-                      borderRadius: '8px',
-                      padding: '8px 12px',
-                      fontSize: '0.78rem',
-                      fontWeight: 800,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Criar Login e Senha (Admin &amp; Loja) Agora
-                  </button>
-                </div>
-              )}
-
-              {/* Aviso quando senha da loja estiver revogada pelo Admin */}
-              {lojaSenhaRevogada && !isAdminTheme && (
+              {lojaSenhaRevogada && !isMasterMode && (
                 <div
                   style={{
                     background: '#f5f3ff',
@@ -1092,8 +704,8 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
                   }}
                 >
                   <span>
-                    🔑 A senha da Loja (<b>@{lojaUsuarioRevogado || 'loja'}</b>) foi liberada pelo
-                    Administrador para cadastrar uma nova senha.
+                    🔑 A senha da Loja (<b>@{lojaUsuarioRevogado || 'loja'}</b>) foi liberada para
+                    cadastrar uma nova senha.
                   </span>
                   <button
                     type="button"
@@ -1117,7 +729,6 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
                 </div>
               )}
 
-              {/* Banner de Lockout (5 tentativas / 15 min) + Botão Verificar Liberação */}
               {segundosLockout > 0 && (
                 <div
                   style={{
@@ -1143,8 +754,7 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
                     }}
                   >
                     ⚠️ Acesso bloqueado por segurança! Limite de {MAX_TENTATIVAS_LOGIN} tentativas
-                    excedido. Aguarde 15 min ou peça ao Administrador para desbloquear em
-                    Configurações → Segurança.
+                    excedido. Aguarde 15 min ou solicite a liberação ao Administrador.
                   </div>
                   <div
                     style={{
@@ -1244,20 +854,20 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
                       gap: '6px',
                       fontSize: '0.88rem',
                       fontWeight: 700,
-                      color: isAdminTheme ? '#fef3c7' : '#1e293b',
+                      color: isMasterMode ? '#fef3c7' : '#1e293b',
                       margin: 0,
                     }}
                   >
                     <span>👤</span>
                     <span>
-                      {isAdminTheme ? 'Login do Administrador' : 'Usuário ou Login da Loja'}
+                      {isMasterMode ? 'Login Master do Programador' : 'Usuário ou Login'}
                     </span>
                   </label>
                   {tentativasFalhas > 0 && segundosLockout <= 0 && (
                     <span
                       style={{
                         fontSize: '0.78rem',
-                        color: isAdminTheme ? '#fca5a5' : '#dc2626',
+                        color: isMasterMode ? '#fca5a5' : '#dc2626',
                         fontWeight: 700,
                       }}
                     >
@@ -1272,7 +882,7 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
                   autoComplete="off"
                   autoCapitalize="none"
                   autoFocus
-                  placeholder={isAdminTheme ? 'Ex.: admin' : 'Ex.: loja'}
+                  placeholder={isMasterMode ? 'Digite o usuário Master' : 'Digite seu login'}
                   value={usuarioLogin}
                   onChange={(e) => {
                     setUsuarioLogin(e.target.value);
@@ -1283,12 +893,12 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
                     width: '100%',
                     padding: '14px 16px',
                     borderRadius: '12px',
-                    border: isAdminTheme ? '1.5px solid #b45309' : '1.5px solid #cbd5e1',
+                    border: isMasterMode ? '1.5px solid #b45309' : '1.5px solid #cbd5e1',
                     fontSize: '1rem',
                     boxSizing: 'border-box',
                     outline: 'none',
-                    color: isAdminTheme ? '#ffffff' : '#0f172a',
-                    background: isAdminTheme ? '#161f30' : '#f8fafc',
+                    color: isMasterMode ? '#ffffff' : '#0f172a',
+                    background: isMasterMode ? '#161f30' : '#f8fafc',
                   }}
                   required
                 />
@@ -1303,19 +913,21 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
                     gap: '6px',
                     fontSize: '0.88rem',
                     fontWeight: 700,
-                    color: isAdminTheme ? '#fef3c7' : '#1e293b',
+                    color: isMasterMode ? '#fef3c7' : '#1e293b',
                     marginBottom: '8px',
                   }}
                 >
                   <span>🔑</span>
-                  <span>{isAdminTheme ? 'Senha do Administrador' : 'Senha de Acesso'}</span>
+                  <span>{isMasterMode ? 'Senha Master Secreta' : 'Senha de Acesso'}</span>
                 </label>
                 <div style={{ position: 'relative' }}>
                   <input
                     type={mostrarSenhaLogin ? 'text' : 'password'}
                     name="password_login_input"
                     autoComplete="new-password"
-                    placeholder="Digite sua senha"
+                    placeholder={
+                      isMasterMode ? 'Digite sua senha Master' : 'Digite sua senha'
+                    }
                     value={senhaLogin}
                     onChange={(e) => {
                       setSenhaLogin(e.target.value);
@@ -1326,12 +938,12 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
                       width: '100%',
                       padding: '14px 48px 14px 16px',
                       borderRadius: '12px',
-                      border: isAdminTheme ? '1.5px solid #b45309' : '1.5px solid #cbd5e1',
+                      border: isMasterMode ? '1.5px solid #b45309' : '1.5px solid #cbd5e1',
                       fontSize: '1rem',
                       boxSizing: 'border-box',
                       outline: 'none',
-                      color: isAdminTheme ? '#ffffff' : '#0f172a',
-                      background: isAdminTheme ? '#161f30' : '#f8fafc',
+                      color: isMasterMode ? '#ffffff' : '#0f172a',
+                      background: isMasterMode ? '#161f30' : '#f8fafc',
                     }}
                     required
                   />
@@ -1347,7 +959,7 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
                       background: 'transparent',
                       border: 'none',
                       cursor: segundosLockout > 0 ? 'not-allowed' : 'pointer',
-                      color: isAdminTheme ? '#fbbf24' : '#64748b',
+                      color: isMasterMode ? '#fbbf24' : '#64748b',
                       padding: '6px',
                       display: 'flex',
                       alignItems: 'center',
@@ -1386,15 +998,15 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
                   background:
                     segundosLockout > 0
                       ? '#94a3b8'
-                      : isAdminTheme
+                      : isMasterMode
                         ? 'linear-gradient(135deg, #d97706 0%, #b45309 100%)'
                         : 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)',
                   color: '#ffffff',
-                  border: isAdminTheme ? '1px solid #fbbf24' : 'none',
+                  border: isMasterMode ? '1px solid #fbbf24' : 'none',
                   padding: '15px',
                   borderRadius: '12px',
                   fontWeight: 800,
-                  fontSize: '1.02rem',
+                  fontSize: '1.05rem',
                   cursor:
                     segundosLockout > 0
                       ? 'not-allowed'
@@ -1404,7 +1016,7 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
                   boxShadow:
                     segundosLockout > 0
                       ? 'none'
-                      : isAdminTheme
+                      : isMasterMode
                         ? '0 6px 20px rgba(217, 119, 6, 0.45)'
                         : '0 6px 18px rgba(2, 132, 199, 0.4)',
                   marginTop: '4px',
@@ -1414,70 +1026,10 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
                   ? `🔒 Bloqueado (${formatarCronometro(segundosLockout)})`
                   : carregando
                     ? 'Validando Segurança...'
-                    : isAdminTheme
-                      ? '👑 Entrar como Administrador'
+                    : isMasterMode
+                      ? '👑 Entrar no Portal Master'
                       : 'Entrar no Sistema'}
               </button>
-
-              {/* Rodapé discreto para alternar ID da Loja se necessário */}
-              <div
-                style={{
-                  paddingTop: '4px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  fontSize: '11px',
-                  color: isAdminTheme ? '#94a3b8' : '#64748b',
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => setMostrarTenant((v) => !v)}
-                  style={{
-                    background: 'transparent',
-                    border: 'none',
-                    color: 'inherit',
-                    cursor: 'pointer',
-                    padding: 0,
-                    textDecoration: 'underline',
-                  }}
-                >
-                  {mostrarTenant ? 'Ocultar ID da Loja' : `⚙️ ID da Loja: ${lojaIdInput}`}
-                </button>
-                <span title={FIREBASE_DATABASE_ID}>🔒 Nuvem {FIREBASE_PROJECT_ID.slice(0, 14)}</span>
-              </div>
-
-              {mostrarTenant && (
-                <div>
-                  <label
-                    style={{
-                      display: 'block',
-                      fontSize: '0.75rem',
-                      fontWeight: 700,
-                      color: isAdminTheme ? '#fef3c7' : '#334155',
-                      marginBottom: '4px',
-                    }}
-                  >
-                    ID da Loja (Tenant)
-                  </label>
-                  <input
-                    value={lojaIdInput}
-                    onChange={(e) => setLojaIdInput(e.target.value)}
-                    placeholder="loja-matriz"
-                    style={{
-                      width: '100%',
-                      padding: '10px 12px',
-                      borderRadius: '10px',
-                      border: isAdminTheme ? '1px solid #b45309' : '1px solid #cbd5e1',
-                      fontSize: '0.82rem',
-                      fontFamily: 'monospace',
-                      boxSizing: 'border-box',
-                      background: isAdminTheme ? '#161f30' : '#f8fafc',
-                      color: isAdminTheme ? '#ffffff' : '#0f172a',
-                    }}
-                  />
-                </div>
-              )}
             </form>
           )}
         </div>

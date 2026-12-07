@@ -1,9 +1,13 @@
 import crypto from 'node:crypto';
 import {
+  DURACAO_MASTER_GATE_SEGUNDOS,
   DURACAO_SESSAO_SEGUNDOS,
+  NOME_COOKIE_MASTER_GATE,
   assinarTokenSessao,
   extrairServiceAccountOpcional,
+  lerCookieAssinadoPorNome,
   lerSessaoCookie,
+  montarHeaderSetCookieNome,
   montarHeaderSetCookieSessao,
   obterSegredoSessao,
 } from './_authGuard.js';
@@ -391,9 +395,27 @@ function isOrigemPermitida(req) {
   }
 }
 
+function compararStringsSeguro(a, b) {
+  const sa = String(a || '');
+  const sb = String(b || '');
+  if (!sa || !sb) return false;
+  const ba = Buffer.from(sa, 'utf8');
+  const bb = Buffer.from(sb, 'utf8');
+  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+}
+
+function isSessaoMaster(sessao) {
+  return Boolean(
+    sessao &&
+      (sessao.is_master === true || String(sessao.role || '').toLowerCase() === 'master')
+  );
+}
+
 function isSessaoAdmin(sessao) {
   return Boolean(
-    sessao && ['master', 'dono', 'admin', 'admin_loja'].includes(String(sessao.role || '').toLowerCase())
+    sessao &&
+      (isSessaoMaster(sessao) ||
+        ['dono', 'admin', 'admin_loja'].includes(String(sessao.role || '').toLowerCase()))
   );
 }
 
@@ -683,6 +705,7 @@ function resumirSessaoPublica(sessao) {
   return {
     uid: sessao.uid,
     role: sessao.role,
+    is_master: isSessaoMaster(sessao),
     lojaId: sessao.lojaId,
     lojaNome: sessao.lojaNome,
     nome: sessao.nome,
@@ -748,7 +771,10 @@ export default async function handler(req, res) {
         // logout sempre prossegue e limpa cookie
       }
     }
-    res.setHeader('Set-Cookie', montarHeaderSetCookieSessao('', req, 0));
+    res.setHeader('Set-Cookie', [
+      montarHeaderSetCookieSessao('', req, 0),
+      montarHeaderSetCookieNome(NOME_COOKIE_MASTER_GATE, '', req, 0),
+    ]);
     return res.status(200).json({ ok: true, autenticado: false, databaseId: dbId });
   }
 
@@ -773,7 +799,12 @@ export default async function handler(req, res) {
   }
 
   const segredoSessao = obterSegredoSessao(sa);
-  const acoesLeituraStatus = new Set(['status_auth', 'verificar_sessao', 'checar_status_lockout']);
+  const acoesLeituraStatus = new Set([
+    'status_auth',
+    'verificar_sessao',
+    'checar_status_lockout',
+    'checar_sessao_master',
+  ]);
   const rl = acoesLeituraStatus.has(acao)
     ? verificarRateLimitStatusIp(ip)
     : verificarRateLimitIp(ip);
@@ -784,6 +815,65 @@ export default async function handler(req, res) {
       error: `Muitas requisições seguidas. Aguarde ${rl.retryAfter}s para tentar novamente.`,
       retryAfter: rl.retryAfter,
     });
+  }
+
+  if (acao === 'validar_master_token') {
+    const masterTokenEnv = String(process.env.MASTER_PORTAL_TOKEN || '').trim();
+    if (!masterTokenEnv) {
+      return res.status(503).json({
+        ok: false,
+        configurado: false,
+        validado: false,
+        error:
+          'Portal do Programador aguardando configuração de MASTER_PORTAL_TOKEN, MASTER_ADMIN_USER e MASTER_ADMIN_PASS na Vercel.',
+      });
+    }
+    const tokenRecebido = String(body?.token || '').trim();
+    if (!compararStringsSeguro(tokenRecebido, masterTokenEnv)) {
+      return res.status(401).json({
+        ok: false,
+        configurado: true,
+        validado: false,
+        error: 'Token do Portal do Programador inválido.',
+      });
+    }
+    const gateToken = assinarTokenSessao(
+      { tipo: 'master_gate', ok: true },
+      segredoSessao,
+      DURACAO_MASTER_GATE_SEGUNDOS
+    );
+    res.setHeader(
+      'Set-Cookie',
+      montarHeaderSetCookieNome(
+        NOME_COOKIE_MASTER_GATE,
+        gateToken,
+        req,
+        DURACAO_MASTER_GATE_SEGUNDOS
+      )
+    );
+    return res.status(200).json({ ok: true, configurado: true, validado: true });
+  }
+
+  if (acao === 'checar_sessao_master') {
+    const gate = lerCookieAssinadoPorNome(req, NOME_COOKIE_MASTER_GATE, segredoSessao);
+    if (!gate || gate.tipo !== 'master_gate') {
+      return res.status(401).json({ ok: false, validado: false });
+    }
+    const novoGate = assinarTokenSessao(
+      { tipo: 'master_gate', ok: true },
+      segredoSessao,
+      DURACAO_MASTER_GATE_SEGUNDOS
+    );
+    res.setHeader(
+      'Set-Cookie',
+      montarHeaderSetCookieNome(
+        NOME_COOKIE_MASTER_GATE,
+        novoGate,
+        req,
+        DURACAO_MASTER_GATE_SEGUNDOS
+      )
+    );
+    return res.status(200).json({ ok: true, validado: true });
   }
 
   if (acao === 'status_auth') {
@@ -926,6 +1016,7 @@ export default async function handler(req, res) {
     }
     const customToken = criarFirebaseCustomToken(sa, sessao.uid, {
       role: sessao.role,
+      ...(isSessaoMaster(sessao) ? { is_master: true } : {}),
       lojaId: sessao.lojaId,
       usuario: sessao.usuario,
       nome: sessao.nome,
@@ -939,7 +1030,127 @@ export default async function handler(req, res) {
     });
   }
 
+  if (acao === 'autenticar_master') {
+    const masterUserEnv = normalizarIdentificador(process.env.MASTER_ADMIN_USER || '');
+    const masterPassEnv = String(process.env.MASTER_ADMIN_PASS || '').trim();
+    if (!masterUserEnv || !masterPassEnv) {
+      return res.status(503).json({
+        ok: false,
+        configurado: false,
+        error:
+          'Credenciais do Programador (MASTER_ADMIN_USER / MASTER_ADMIN_PASS) não configuradas na Vercel.',
+      });
+    }
+
+    const gate = lerCookieAssinadoPorNome(req, NOME_COOKIE_MASTER_GATE, segredoSessao);
+    if (!gate || gate.tipo !== 'master_gate') {
+      return res.status(401).json({
+        ok: false,
+        error: 'Link exclusivo do Programador não validado. Acesse pelo link autorizado.',
+      });
+    }
+
+    const lockoutKey = `master__${sanitizarChaveLockout(ip)}`;
+    const estadoLock = await consultarEstadoLockout(sa, accessToken, lojaId, lockoutKey);
+    if (estadoLock.segundosRestantes > 0) {
+      return res.status(429).json({
+        ok: false,
+        bloqueado: true,
+        segundosRestantes: estadoLock.segundosRestantes,
+        tentativas: estadoLock.tentativas || MAX_TENTATIVAS_LOCKOUT,
+        error: `Acesso Master bloqueado após ${MAX_TENTATIVAS_LOCKOUT} tentativas incorretas. Aguarde ${Math.ceil(
+          estadoLock.segundosRestantes / 60
+        )} min.`,
+      });
+    }
+
+    const usuarioDigitado = normalizarIdentificador(body?.usuario);
+    const senhaDigitada = String(body?.senha || '').trim();
+    if (
+      !compararStringsSeguro(usuarioDigitado, masterUserEnv) ||
+      !compararStringsSeguro(senhaDigitada, masterPassEnv)
+    ) {
+      const falha = await registrarFalhaLockout(sa, accessToken, lockoutKey, estadoLock);
+      const restantes = Math.max(0, MAX_TENTATIVAS_LOCKOUT - falha.tentativas);
+      const bloqueouAgora = falha.segundosRestantes > 0;
+      await registrarAuditoriaSeguranca(sa, accessToken, lojaId, {
+        usuario: usuarioDigitado || 'desconhecido',
+        role: 'master',
+        acao: bloqueouAgora ? 'CONTA_BLOQUEADA' : 'LOGIN_MASTER_FALHA',
+        sucesso: false,
+        motivo: bloqueouAgora
+          ? `Tentativas Master excedidas (${falha.tentativas}/${MAX_TENTATIVAS_LOCKOUT})`
+          : `Credencial Master incorreta (tentativa ${falha.tentativas}/${MAX_TENTATIVAS_LOCKOUT})`,
+        dispositivoInfo,
+        ipMascarado,
+      });
+      return res.status(bloqueouAgora ? 429 : 401).json({
+        ok: false,
+        bloqueado: bloqueouAgora,
+        segundosRestantes: falha.segundosRestantes,
+        tentativas: falha.tentativas,
+        tentativasRestantes: restantes,
+        error: bloqueouAgora
+          ? 'Muitas tentativas incorretas. Acesso bloqueado por 15 minutos.'
+          : `Login ou senha do Programador incorretos (${restantes} tentativa(s) restante(s)).`,
+      });
+    }
+
+    await limparLockout(sa, accessToken, lockoutKey);
+
+    const sessaoId = crypto.randomBytes(16).toString('hex');
+    const claims = {
+      role: 'master',
+      is_master: true,
+      lojaId,
+      usuario: masterUserEnv,
+      nome: 'Programador Master',
+      operadorId: 'master_programador',
+    };
+    const sessaoPayload = {
+      ...claims,
+      uid: 'uid_master_programador',
+      lojaNome: 'Portal do Programador',
+      sessaoId,
+    };
+
+    const tokenCookie = assinarTokenSessao(sessaoPayload, segredoSessao);
+    const customToken = criarFirebaseCustomToken(sa, sessaoPayload.uid, claims);
+
+    await Promise.all([
+      registrarSessaoAtivaServidor(sa, accessToken, lojaId, sessaoPayload, dispositivoInfo, ip),
+      registrarAuditoriaSeguranca(sa, accessToken, lojaId, {
+        usuario: claims.usuario,
+        nome: claims.nome,
+        role: 'master',
+        acao: 'LOGIN_MASTER_SUCESSO',
+        sucesso: true,
+        motivo: 'Acesso exclusivo do Programador Master autenticado',
+        dispositivoInfo,
+        ipMascarado,
+      }),
+    ]);
+
+    res.setHeader(
+      'Set-Cookie',
+      montarHeaderSetCookieSessao(tokenCookie, req, DURACAO_SESSAO_SEGUNDOS)
+    );
+    return res.status(200).json({
+      ok: true,
+      customToken,
+      databaseId: dbId,
+      sessao: sessaoPayload,
+    });
+  }
+
   if (acao === 'inicializar_admin') {
+    const sessaoMaster = lerSessaoCookie(req, segredoSessao);
+    if (!isSessaoMaster(sessaoMaster)) {
+      return res.status(403).json({
+        ok: false,
+        error: 'O cadastro inicial de acessos é realizado exclusivamente pelo Portal do Programador.',
+      });
+    }
     const nome = String(body?.nome || '').trim();
     const usuario = normalizarIdentificador(body?.usuario);
     const senha = String(body?.senha || '');
@@ -1536,6 +1747,231 @@ export default async function handler(req, res) {
     });
   }
 
+  if (acao === 'master_configurar_acessos') {
+    const sessao = lerSessaoCookie(req, segredoSessao);
+    if (!isSessaoMaster(sessao)) {
+      return res.status(403).json({
+        ok: false,
+        error: 'Apenas o Programador Master autenticado pode configurar acessos iniciais.',
+      });
+    }
+
+    const lojaAlvo = sanitizarChaveLockout(body?.lojaId || sessao.lojaId || lojaId);
+    const bootstrapDocId = `bootstrap_${lojaAlvo}`;
+    const [bootstrapAtual, assistenciaAtual] = await Promise.all([
+      lerDocFirestore(sa, accessToken, 'config_sistema', bootstrapDocId).catch(() => null),
+      lerDocFirestore(sa, accessToken, 'assistencias', lojaAlvo).catch(() => null),
+    ]);
+
+    const lojaNome = sanitizarTextoCurto(
+      body?.lojaNome || assistenciaAtual?.nome || 'Minha Assistência Técnica',
+      120
+    );
+    const adminNome = sanitizarTextoCurto(body?.adminNome || 'Administrador', 80) || 'Administrador';
+    const adminUsuario = normalizarIdentificador(body?.adminUsuario || '');
+    const adminSenha = String(body?.adminSenha || '');
+    const lojaUsuario = normalizarIdentificador(body?.lojaUsuario || '');
+    const lojaSenha = String(body?.lojaSenha || '');
+
+    const configAdmin = Boolean(adminUsuario || adminSenha);
+    const configLoja = Boolean(lojaUsuario || lojaSenha);
+    if (!configAdmin && !configLoja) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Preencha os dados do Administrador e/ou da Loja / Funcionário para salvar.',
+      });
+    }
+
+    const adminEfetivo = configAdmin
+      ? adminUsuario
+      : normalizarIdentificador(bootstrapAtual?.adminUsuario || '');
+    const lojaEfetivo = configLoja
+      ? lojaUsuario
+      : normalizarIdentificador(bootstrapAtual?.lojaUsuario || '');
+
+    if (configAdmin) {
+      if (!adminUsuario || adminUsuario.length < 3) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Usuário do Administrador deve ter no mínimo 3 caracteres.',
+        });
+      }
+      const polAdmin = validarPoliticaSenhaServidor(adminSenha, adminUsuario);
+      if (!polAdmin.valido) {
+        return res.status(400).json({ ok: false, error: `Administrador: ${polAdmin.erro}` });
+      }
+    }
+
+    if (configLoja) {
+      if (!lojaUsuario || lojaUsuario.length < 3) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Usuário da Loja/Funcionário deve ter no mínimo 3 caracteres.',
+        });
+      }
+      const polLoja = validarPoliticaSenhaServidor(lojaSenha, lojaUsuario);
+      if (!polLoja.valido) {
+        return res.status(400).json({ ok: false, error: `Loja: ${polLoja.erro}` });
+      }
+    }
+
+    if (adminEfetivo && lojaEfetivo && adminEfetivo === lojaEfetivo) {
+      return res.status(400).json({
+        ok: false,
+        error: 'O usuário da Loja/Funcionário deve ser diferente do usuário do Administrador.',
+      });
+    }
+
+    const agoraIso = new Date().toISOString();
+    const tarefas = [
+      gravarDocFirestore(sa, accessToken, 'assistencias', lojaAlvo, {
+        ...(assistenciaAtual || {}),
+        lojaId: lojaAlvo,
+        nome: lojaNome,
+        criadoEm: assistenciaAtual?.criadoEm || agoraIso,
+        atualizadoEm: agoraIso,
+      }),
+      gravarDocFirestore(sa, accessToken, 'config_sistema', bootstrapDocId, {
+        ...(bootstrapAtual || {}),
+        lojaId: lojaAlvo,
+        adminInicializado: Boolean(bootstrapAtual?.adminInicializado || configAdmin),
+        adminUsuario: adminEfetivo,
+        lojaUsuario: lojaEfetivo,
+        lojaSenhaRevogada: configLoja ? false : Boolean(bootstrapAtual?.lojaSenhaRevogada),
+        inicializadoEm: bootstrapAtual?.inicializadoEm || agoraIso,
+        atualizadoEm: agoraIso,
+      }),
+    ];
+
+    if (configAdmin) {
+      const adminAntigo = normalizarIdentificador(bootstrapAtual?.adminUsuario || '');
+      if (adminAntigo && adminAntigo !== adminUsuario) {
+        const credAnt = await lerDocFirestore(
+          sa,
+          accessToken,
+          'credenciais_acesso',
+          montarIdCredencial(lojaAlvo, adminAntigo)
+        ).catch(() => null);
+        tarefas.push(
+          gravarDocFirestore(
+            sa,
+            accessToken,
+            'credenciais_acesso',
+            montarIdCredencial(lojaAlvo, adminAntigo),
+            { ...(credAnt || {}), ativo: false, atualizadoEm: agoraIso }
+          )
+        );
+      }
+      tarefas.push(
+        gravarDocFirestore(
+          sa,
+          accessToken,
+          'credenciais_acesso',
+          montarIdCredencial(lojaAlvo, adminUsuario),
+          {
+            uid: `uid_${lojaAlvo}_membro_dono`,
+            lojaId: lojaAlvo,
+            lojaNome,
+            operadorId: 'membro_dono',
+            nome: adminNome,
+            usuario: adminUsuario,
+            cargo: 'Dono / Administrador',
+            role: 'dono',
+            ativo: true,
+            senhaRevogada: false,
+            senhaHash: criarHashSenhaPbkdf2(adminSenha),
+            atualizadoEm: agoraIso,
+          }
+        ),
+        revogarSessaoServidor(
+          sa,
+          accessToken,
+          lojaAlvo,
+          'membro_dono',
+          'As credenciais do Administrador foram atualizadas pelo Programador.'
+        ),
+        limparLockout(sa, accessToken, montarChaveLockout(lojaAlvo, adminUsuario))
+      );
+    }
+
+    if (configLoja) {
+      const lojaAntiga = normalizarIdentificador(bootstrapAtual?.lojaUsuario || '');
+      if (lojaAntiga && lojaAntiga !== lojaUsuario) {
+        const credLojaAnt = await lerDocFirestore(
+          sa,
+          accessToken,
+          'credenciais_acesso',
+          montarIdCredencial(lojaAlvo, lojaAntiga)
+        ).catch(() => null);
+        tarefas.push(
+          gravarDocFirestore(
+            sa,
+            accessToken,
+            'credenciais_acesso',
+            montarIdCredencial(lojaAlvo, lojaAntiga),
+            { ...(credLojaAnt || {}), ativo: false, atualizadoEm: agoraIso }
+          )
+        );
+      }
+      tarefas.push(
+        gravarDocFirestore(
+          sa,
+          accessToken,
+          'credenciais_acesso',
+          montarIdCredencial(lojaAlvo, lojaUsuario),
+          {
+            uid: `uid_${lojaAlvo}_membro_loja`,
+            lojaId: lojaAlvo,
+            lojaNome,
+            operadorId: 'membro_loja',
+            nome: 'Loja / Funcionário',
+            usuario: lojaUsuario,
+            cargo: 'Loja / Funcionário',
+            role: 'loja',
+            ativo: true,
+            senhaRevogada: false,
+            senhaHash: criarHashSenhaPbkdf2(lojaSenha),
+            atualizadoEm: agoraIso,
+          }
+        ),
+        revogarSessaoServidor(
+          sa,
+          accessToken,
+          lojaAlvo,
+          'membro_loja',
+          'As credenciais da Loja foram atualizadas pelo Programador.'
+        ),
+        limparLockout(sa, accessToken, montarChaveLockout(lojaAlvo, lojaUsuario))
+      );
+    }
+
+    await Promise.all([
+      ...tarefas,
+      registrarAuditoriaSeguranca(sa, accessToken, lojaAlvo, {
+        usuario: sessao.usuario,
+        nome: sessao.nome,
+        role: 'master',
+        acao: 'MASTER_CONFIGUROU_ACESSO',
+        sucesso: true,
+        motivo: `Programador configurou: ${[
+          configAdmin ? `Admin=@${adminUsuario}` : null,
+          configLoja ? `Loja=@${lojaUsuario}` : null,
+        ]
+          .filter(Boolean)
+          .join(' • ')}`,
+        dispositivoInfo,
+        ipMascarado,
+      }),
+    ]);
+
+    return res.status(200).json({
+      ok: true,
+      lojaNome,
+      adminUsuario: adminEfetivo || null,
+      lojaUsuario: lojaEfetivo || null,
+    });
+  }
+
   if (acao === 'cadastrar_ou_atualizar_credencial') {
     const sessao = lerSessaoCookie(req, segredoSessao);
     if (!isSessaoAdmin(sessao)) {
@@ -1572,7 +2008,7 @@ export default async function handler(req, res) {
         ? await lerDocFirestore(sa, accessToken, 'config_sistema', bootstrapDocId)
         : null;
 
-    if (operadorId === 'membro_dono') {
+    if (operadorId === 'membro_dono' && !isSessaoMaster(sessao)) {
       const adminAtualUser = normalizarIdentificador(
         bootstrapAtual?.adminUsuario || sessao.usuario || ''
       );

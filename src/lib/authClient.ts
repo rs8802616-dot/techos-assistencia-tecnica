@@ -14,6 +14,7 @@ import { obterDescricaoDispositivo } from '../utils/security';
 export interface SessaoServidor {
   uid: string;
   role: string;
+  is_master?: boolean;
   lojaId: string;
   lojaNome: string;
   nome: string;
@@ -52,6 +53,8 @@ export interface EventoAuditoriaServidor {
 export interface RespostaAuthServidor {
   ok: boolean;
   servidorConfigurado?: boolean;
+  configurado?: boolean;
+  validado?: boolean;
   erroConexao?: boolean;
   autenticado?: boolean;
   precisaSetup?: boolean;
@@ -64,6 +67,7 @@ export interface RespostaAuthServidor {
   motivoEncerramento?: string;
   adminUsuario?: string | null;
   lojaUsuario?: string | null;
+  lojaNome?: string | null;
   uid?: string;
   usuario?: string;
   role?: string;
@@ -304,6 +308,52 @@ export async function redefinirSenhaRevogadaServidor(params: {
     await autenticarFirebaseComCustomToken(res.customToken);
   }
   return res;
+}
+
+export async function validarMasterTokenServidor(
+  token: string
+): Promise<RespostaAuthServidor> {
+  return requisitarAuth({ acao: 'validar_master_token', token });
+}
+
+export async function checarSessaoMasterServidor(): Promise<RespostaAuthServidor> {
+  return requisitarAuth({ acao: 'checar_sessao_master' });
+}
+
+export async function autenticarMasterServidor(params: {
+  usuario: string;
+  senha: string;
+  lojaId?: string;
+}): Promise<RespostaAuthServidor> {
+  const lojaId = params.lojaId || obterLojaIdAtual();
+  const res = await requisitarAuth({
+    acao: 'autenticar_master',
+    ...params,
+    lojaId,
+    dispositivoInfo: obterDescricaoDispositivo(),
+  });
+  if (res.ok && res.customToken) {
+    salvarLojaIdAtual(lojaId);
+    await autenticarFirebaseComCustomToken(res.customToken);
+  }
+  return res;
+}
+
+export async function masterConfigurarAcessosServidor(params: {
+  lojaId?: string;
+  lojaNome?: string;
+  adminNome?: string;
+  adminUsuario?: string;
+  adminSenha?: string;
+  lojaUsuario?: string;
+  lojaSenha?: string;
+}): Promise<RespostaAuthServidor> {
+  return requisitarAuth({
+    acao: 'master_configurar_acessos',
+    ...params,
+    lojaId: params.lojaId || obterLojaIdAtual(),
+    dispositivoInfo: obterDescricaoDispositivo(),
+  });
 }
 
 export async function renovarTokenServidor(

@@ -1172,4 +1172,6 @@ test('Medidor de forca de senha, limite de tentativas e deteccao de dispositivo'
   );
   assert.equal(gateCode.includes('Acesso direto'), false);
   assert.equal(gateCode.includes('Modo Local no PC'), false);
+  assert.equal(gateCode.includes('Primeiro Acesso'), false);
+  assert.equal(gateCode.includes('Portal Admin'), false);
 });

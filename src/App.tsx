@@ -83,6 +83,7 @@ import {
 import { gerarIdLocal } from './utils/security';
 import {
   SessaoServidor,
+  checarSessaoMasterServidor,
   deslogarCloudSeguro,
   escutarEventosSessaoLocal,
   isAmbienteProducaoWeb,
@@ -91,6 +92,7 @@ import {
   obterLojaIdAtual,
   obterPermissoesPorRole,
   sincronizarSessaoFirebase,
+  validarMasterTokenServidor,
   verificarSessaoAtivaServidor,
 } from './lib/authClient';
 import {
@@ -126,6 +128,7 @@ import { CentroNotificacoesModal } from './components/CentroNotificacoesModal';
 import { ConfiguracoesModal } from './components/ConfiguracoesModal';
 import { TelaLoginModal } from './components/TelaLoginModal';
 import { TelaLoginGate } from './components/TelaLoginGate';
+import { PainelProgramadorView } from './components/PainelProgramadorView';
 import { ManualUsuarioModal } from './components/ManualUsuarioModal';
 import { LeitorCameraModal } from './components/LeitorCameraModal';
 
@@ -198,12 +201,30 @@ export default function App() {
     isAmbienteProducaoWeb()
   );
   const [erroConexaoAuth, setErroConexaoAuth] = useState<boolean>(false);
-  const [precisaSetupNuvem, setPrecisaSetupNuvem] = useState<boolean>(false);
+  const [isPortalMasterAutorizado, setIsPortalMasterAutorizado] = useState<boolean>(false);
+  const [mostrarPainelProgramador, setMostrarPainelProgramador] = useState<boolean>(true);
   const [sessaoLocalAutorizada, setSessaoLocalAutorizada] = useState<boolean>(false);
   const [avisoSessaoEncerrada, setAvisoSessaoEncerrada] = useState<string>('');
   const [lojaSenhaRevogada, setLojaSenhaRevogada] = useState<boolean>(false);
   const [lojaUsuarioRevogado, setLojaUsuarioRevogado] = useState<string | null>(null);
   const hidratandoNuvemRef = useRef<boolean>(false);
+
+  const [rotaMasterInfo] = useState(() => {
+    if (typeof window === 'undefined') return { ehMasterUrl: false, token: '' };
+    try {
+      const url = new URL(window.location.href);
+      const portal = String(url.searchParams.get('portal') || '').toLowerCase();
+      const token = String(url.searchParams.get('token') || '').trim();
+      if (token) {
+        url.searchParams.delete('token');
+        const qs = url.searchParams.toString();
+        window.history.replaceState({}, '', `${url.pathname}${qs ? `?${qs}` : ''}`);
+      }
+      return { ehMasterUrl: portal === 'master', token };
+    } catch {
+      return { ehMasterUrl: false, token: '' };
+    }
+  });
 
   const membroAtivo = useMemo(() => {
     if (sessaoNuvem) {
@@ -436,8 +457,12 @@ export default function App() {
       }
 
       setSessaoNuvem(null);
+      setIsPortalMasterAutorizado(false);
       setSessaoLocalAutorizada(false);
       setStatusNuvem('offline');
+      if (typeof window !== 'undefined' && window.location.search.includes('portal=master')) {
+        window.history.replaceState({}, '', window.location.pathname || '/');
+      }
       if (motivo) {
         setAvisoSessaoEncerrada(motivo);
       }
@@ -449,14 +474,34 @@ export default function App() {
   const revalidarSessaoInicial = useCallback(async () => {
     const lojaId = obterLojaIdAtual();
     try {
+      if (rotaMasterInfo.ehMasterUrl) {
+        if (rotaMasterInfo.token) {
+          const val = await validarMasterTokenServidor(rotaMasterInfo.token);
+          if (val.validado) {
+            setIsPortalMasterAutorizado(true);
+          } else {
+            setIsPortalMasterAutorizado(false);
+            setAvisoSessaoEncerrada(
+              val.error || 'Token do Portal do Programador inválido ou não configurado.'
+            );
+          }
+        } else {
+          const chk = await checarSessaoMasterServidor();
+          setIsPortalMasterAutorizado(Boolean(chk.validado));
+        }
+      }
+
       const res = await sincronizarSessaoFirebase(lojaId);
       setServidorAuthConfigurado(Boolean(res.servidorConfigurado));
       setErroConexaoAuth(Boolean(res.erroConexao));
-      setPrecisaSetupNuvem(Boolean(res.precisaSetup));
       setLojaSenhaRevogada(Boolean(res.lojaSenhaRevogada));
       setLojaUsuarioRevogado(res.lojaUsuarioRevogado || null);
       if (res.autenticado && res.sessao) {
         setSessaoNuvem(res.sessao);
+        const ehMaster = Boolean(
+          res.sessao.is_master || String(res.sessao.role || '').toLowerCase() === 'master'
+        );
+        setMostrarPainelProgramador(ehMaster);
         setAvisoSessaoEncerrada('');
         void carregarOuSubirLojaNuvem(res.sessao);
       } else {
@@ -472,7 +517,7 @@ export default function App() {
     } finally {
       setVerificandoSessao(false);
     }
-  }, []);
+  }, [rotaMasterInfo.ehMasterUrl, rotaMasterInfo.token]);
 
   useEffect(() => {
     void revalidarSessaoInicial();
@@ -1591,6 +1636,11 @@ export default function App() {
 
   const metaTopo = TITULOS_ABAS[abaPrincipal];
 
+  const ehSessaoMasterAtiva = Boolean(
+    sessaoNuvem &&
+      (sessaoNuvem.is_master || String(sessaoNuvem.role || '').toLowerCase() === 'master')
+  );
+
   return verificandoSessao ? (
     <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center gap-3 p-6">
       <div className="w-11 h-11 rounded-2xl bg-sky-500/20 border border-sky-400/30 text-sky-300 flex items-center justify-center">
@@ -1604,19 +1654,21 @@ export default function App() {
       nomeLoja={config.nome}
       logoBase64={config.logoBase64}
       servidorConfigurado={servidorAuthConfigurado}
-      precisaSetupInicial={precisaSetupNuvem}
       erroConexaoServidor={erroConexaoAuth}
       onRevalidarServidor={revalidarSessaoInicial}
+      isMasterMode={isPortalMasterAutorizado}
       lojaSenhaRevogadaInicial={lojaSenhaRevogada}
       lojaUsuarioRevogadoInicial={lojaUsuarioRevogado}
       avisoSessaoEncerrada={avisoSessaoEncerrada}
       onLimparAvisoSessaoEncerrada={() => setAvisoSessaoEncerrada('')}
-      onSetupConcluido={() => setPrecisaSetupNuvem(false)}
       onLoginServidorSucesso={(novaSessao) => {
+        const ehMaster = Boolean(
+          novaSessao.is_master || String(novaSessao.role || '').toLowerCase() === 'master'
+        );
         setSessaoNuvem(novaSessao);
         setServidorAuthConfigurado(true);
         setErroConexaoAuth(false);
-        setPrecisaSetupNuvem(false);
+        setMostrarPainelProgramador(ehMaster);
         setAvisoSessaoEncerrada('');
         setLojaSenhaRevogada(false);
         setLojaUsuarioRevogado(null);
@@ -1637,6 +1689,14 @@ export default function App() {
         setAbaPrincipal(m.permissoes.ver_relatorios ? 'dashboard' : 'pdv');
         mostrarToast(`Sessão iniciada como ${m.nome}.`);
       }}
+    />
+  ) : ehSessaoMasterAtiva && mostrarPainelProgramador && sessaoNuvem ? (
+    <PainelProgramadorView
+      sessaoNuvem={sessaoNuvem}
+      nomeLojaAtual={config.nome}
+      onAtualizarNomeLoja={(novoNome) => setConfig((prev) => ({ ...prev, nome: novoNome }))}
+      onAbrirSistema={() => setMostrarPainelProgramador(false)}
+      onSair={handleSairSessao}
     />
   ) : (
     <>
@@ -2085,6 +2145,17 @@ export default function App() {
             </form>
 
             <div className="flex items-center gap-2 shrink-0">
+              {ehSessaoMasterAtiva && (
+                <button
+                  type="button"
+                  onClick={() => setMostrarPainelProgramador(true)}
+                  className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/60 text-amber-800 text-[11px] font-extrabold cursor-pointer"
+                  title="Voltar ao Painel do Programador"
+                >
+                  <Crown size={13} className="text-amber-600" />
+                  <span className="hidden sm:inline">Programador</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setModalCaixaVisivel(true)}

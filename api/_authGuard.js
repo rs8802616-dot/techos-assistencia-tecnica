@@ -3,6 +3,8 @@ import { parseServiceAccountEnv } from './_serviceAccount.js';
 
 export const NOME_COOKIE_SESSAO = 'techos_auth_session';
 export const DURACAO_SESSAO_SEGUNDOS = 8 * 60 * 60;
+export const NOME_COOKIE_MASTER_GATE = 'techos_master_gate';
+export const DURACAO_MASTER_GATE_SEGUNDOS = 2 * 60 * 60;
 
 export function extrairServiceAccountOpcional() {
   const candidatos = [
@@ -58,12 +60,12 @@ function fromBase64Url(b64u) {
   return Buffer.from(String(b64u || ''), 'base64url').toString('utf8');
 }
 
-export function assinarTokenSessao(payload, segredo) {
+export function assinarTokenSessao(payload, segredo, duracaoSegundos = DURACAO_SESSAO_SEGUNDOS) {
   const agora = Math.floor(Date.now() / 1000);
   const completo = {
     ...payload,
     iat: agora,
-    exp: agora + DURACAO_SESSAO_SEGUNDOS,
+    exp: agora + Math.max(60, Number(duracaoSegundos) || DURACAO_SESSAO_SEGUNDOS),
   };
   const body = toBase64Url(JSON.stringify(completo));
   const sig = crypto.createHmac('sha256', segredo).update(body).digest('base64url');
@@ -113,17 +115,26 @@ export function extrairCookies(req) {
   return out;
 }
 
-export function lerSessaoCookie(req, segredo) {
+export function lerCookieAssinadoPorNome(req, nomeCookie, segredo) {
   const cookies = extrairCookies(req);
-  const bruto = cookies[NOME_COOKIE_SESSAO];
+  const bruto = cookies[nomeCookie];
   return verificarTokenSessao(bruto, segredo);
 }
 
-export function montarHeaderSetCookieSessao(token, req, maxAge = DURACAO_SESSAO_SEGUNDOS) {
+export function lerSessaoCookie(req, segredo) {
+  return lerCookieAssinadoPorNome(req, NOME_COOKIE_SESSAO, segredo);
+}
+
+export function montarHeaderSetCookieNome(
+  nomeCookie,
+  token,
+  req,
+  maxAge = DURACAO_SESSAO_SEGUNDOS
+) {
   const proto = String(req?.headers?.['x-forwarded-proto'] || '').toLowerCase();
   const isHttps = proto === 'https' || process.env.VERCEL_ENV === 'production';
   const partes = [
-    `${NOME_COOKIE_SESSAO}=${encodeURIComponent(token || '')}`,
+    `${nomeCookie}=${encodeURIComponent(token || '')}`,
     'Path=/',
     'HttpOnly',
     'SameSite=Lax',
@@ -133,6 +144,10 @@ export function montarHeaderSetCookieSessao(token, req, maxAge = DURACAO_SESSAO_
     partes.push('Secure');
   }
   return partes.join('; ');
+}
+
+export function montarHeaderSetCookieSessao(token, req, maxAge = DURACAO_SESSAO_SEGUNDOS) {
+  return montarHeaderSetCookieNome(NOME_COOKIE_SESSAO, token, req, maxAge);
 }
 
 export function exigirSessaoValida(req) {
