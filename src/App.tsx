@@ -200,7 +200,6 @@ export default function App() {
   const [servidorAuthConfigurado, setServidorAuthConfigurado] = useState<boolean>(() =>
     isAmbienteProducaoWeb()
   );
-  const [erroConexaoAuth, setErroConexaoAuth] = useState<boolean>(false);
   const [isPortalMasterAutorizado, setIsPortalMasterAutorizado] = useState<boolean>(false);
   const [mostrarPainelProgramador, setMostrarPainelProgramador] = useState<boolean>(true);
   const [sessaoLocalAutorizada, setSessaoLocalAutorizada] = useState<boolean>(false);
@@ -493,7 +492,6 @@ export default function App() {
 
       const res = await sincronizarSessaoFirebase(lojaId);
       setServidorAuthConfigurado(Boolean(res.servidorConfigurado));
-      setErroConexaoAuth(Boolean(res.erroConexao));
       setLojaSenhaRevogada(Boolean(res.lojaSenhaRevogada));
       setLojaUsuarioRevogado(res.lojaUsuarioRevogado || null);
       if (res.autenticado && res.sessao) {
@@ -512,7 +510,6 @@ export default function App() {
         }
       }
     } catch {
-      setErroConexaoAuth(true);
       setStatusNuvem('offline');
     } finally {
       setVerificandoSessao(false);
@@ -1654,8 +1651,6 @@ export default function App() {
       nomeLoja={config.nome}
       logoBase64={config.logoBase64}
       servidorConfigurado={servidorAuthConfigurado}
-      erroConexaoServidor={erroConexaoAuth}
-      onRevalidarServidor={revalidarSessaoInicial}
       isMasterMode={isPortalMasterAutorizado}
       lojaSenhaRevogadaInicial={lojaSenhaRevogada}
       lojaUsuarioRevogadoInicial={lojaUsuarioRevogado}
@@ -1667,7 +1662,6 @@ export default function App() {
         );
         setSessaoNuvem(novaSessao);
         setServidorAuthConfigurado(true);
-        setErroConexaoAuth(false);
         setMostrarPainelProgramador(ehMaster);
         setAvisoSessaoEncerrada('');
         setLojaSenhaRevogada(false);

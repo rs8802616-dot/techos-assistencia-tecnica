@@ -171,18 +171,49 @@ async function requisitarAuth(payload: Record<string, unknown>): Promise<Respost
   try {
     const resp = await fetch('/api/auth', {
       method: 'POST',
-      credentials: 'include',
+      credentials: 'same-origin',
       cache: 'no-store',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(payload),
     });
-    const dados = (await resp.json().catch(() => ({}))) as RespostaAuthServidor;
+    const contentType = resp.headers.get('content-type') || '';
+    const dados = contentType.includes('application/json')
+      ? ((await resp.json().catch(() => null)) as RespostaAuthServidor | null)
+      : null;
+
+    if (!dados || typeof dados !== 'object') {
+      if (!isAmbienteProducaoWeb()) {
+        return {
+          ok: false,
+          servidorConfigurado: false,
+          erroConexao: true,
+          error:
+            'Ambiente local sem servidor /api/auth. Acesse https://techos-assistencia-tecnica.vercel.app para entrar na nuvem.',
+        };
+      }
+      if (resp.status === 401) {
+        return {
+          ok: false,
+          servidorConfigurado: true,
+          erroConexao: true,
+          error:
+            'Este link de preview exige acesso na Vercel. Abra o endereço oficial: https://techos-assistencia-tecnica.vercel.app',
+        };
+      }
+      return {
+        ok: false,
+        servidorConfigurado: isAmbienteProducaoWeb(),
+        erroConexao: resp.status >= 500 || !resp.ok,
+        error: `Servidor retornou resposta inesperada (HTTP ${resp.status}). Tente novamente.`,
+      };
+    }
+
     if (!resp.ok && dados.ok !== false) {
       return {
         ok: false,
         servidorConfigurado: isAmbienteProducaoWeb(),
         erroConexao: resp.status >= 500,
-        error: dados.error || `Erro de autenticação (${resp.status}).`,
+        error: dados.error || `Erro de autenticação (HTTP ${resp.status}).`,
       };
     }
     return dados;
@@ -191,7 +222,8 @@ async function requisitarAuth(payload: Record<string, unknown>): Promise<Respost
       ok: false,
       servidorConfigurado: isAmbienteProducaoWeb(),
       erroConexao: true,
-      error: 'Sem resposta do servidor de autenticação no momento. Tente novamente.',
+      error:
+        'Sem conexão com o servidor de autenticação no momento. Verifique sua internet e tente novamente.',
     };
   }
 }
@@ -199,21 +231,27 @@ async function requisitarAuth(payload: Record<string, unknown>): Promise<Respost
 export async function consultarStatusAuth(
   lojaId = obterLojaIdAtual()
 ): Promise<RespostaAuthServidor> {
-  const atrasosMs = [0, 500, 1200];
+  const atrasosMs = [0, 350, 800];
   for (let i = 0; i < atrasosMs.length; i++) {
     if (atrasosMs[i] > 0) {
       await new Promise((resolve) => setTimeout(resolve, atrasosMs[i]));
     }
     try {
-      const resp = await fetch(
-        `/api/auth?acao=status_auth&lojaId=${encodeURIComponent(lojaId)}`,
-        {
-          method: 'GET',
-          credentials: 'include',
-          cache: 'no-store',
-          headers: { Accept: 'application/json' },
-        }
-      );
+      const usarGetFallback = i === atrasosMs.length - 1;
+      const resp = usarGetFallback
+        ? await fetch(`/api/auth?acao=status_auth&lojaId=${encodeURIComponent(lojaId)}`, {
+            method: 'GET',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { Accept: 'application/json' },
+          })
+        : await fetch('/api/auth', {
+            method: 'POST',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ acao: 'status_auth', lojaId }),
+          });
       if (resp.status >= 500) {
         continue;
       }

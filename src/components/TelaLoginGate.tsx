@@ -11,7 +11,6 @@ import {
   SessaoServidor,
   autenticarMasterServidor,
   checarStatusLockoutServidor,
-  consultarStatusAuth,
   loginServidor,
   obterLojaIdAtual,
   redefinirSenhaRevogadaServidor,
@@ -23,8 +22,6 @@ interface TelaLoginGateProps {
   nomeLoja: string;
   logoBase64?: string;
   servidorConfigurado: boolean;
-  erroConexaoServidor?: boolean;
-  onRevalidarServidor?: () => Promise<void>;
   isMasterMode?: boolean;
   lojaSenhaRevogadaInicial?: boolean;
   lojaUsuarioRevogadoInicial?: string | null;
@@ -64,9 +61,7 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
   equipe,
   nomeLoja,
   logoBase64,
-  servidorConfigurado,
-  erroConexaoServidor = false,
-  onRevalidarServidor,
+  servidorConfigurado: _servidorConfigurado,
   isMasterMode = false,
   lojaSenhaRevogadaInicial = false,
   lojaUsuarioRevogadoInicial = null,
@@ -76,7 +71,6 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
   onLoginLocalSucesso,
 }) => {
   const [lojaId] = useState<string>(() => obterLojaIdAtual());
-  const [erroConexaoLocal, setErroConexaoLocal] = useState(erroConexaoServidor);
 
   // Redefinição de senha revogada da loja
   const [lojaSenhaRevogada, setLojaSenhaRevogada] = useState<boolean>(lojaSenhaRevogadaInicial);
@@ -92,18 +86,13 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
   const [senhaLogin, setSenhaLogin] = useState('');
   const [mostrarSenhaLogin, setMostrarSenhaLogin] = useState(false);
 
-  // Lockout, reconexão e feedback
+  // Lockout e feedback
   const [carregando, setCarregando] = useState(false);
-  const [reconectando, setReconectando] = useState(false);
   const [verificandoDesbloqueio, setVerificandoDesbloqueio] = useState(false);
   const [erro, setErro] = useState('');
   const [avisoDesbloqueio, setAvisoDesbloqueio] = useState('');
   const [segundosLockout, setSegundosLockout] = useState(0);
   const [tentativasFalhas, setTentativasFalhas] = useState(0);
-
-  useEffect(() => {
-    setErroConexaoLocal(erroConexaoServidor);
-  }, [erroConexaoServidor]);
 
   useEffect(() => {
     setLojaSenhaRevogada(lojaSenhaRevogadaInicial);
@@ -126,53 +115,10 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
     return () => window.clearInterval(t);
   }, [segundosLockout]);
 
-  useEffect(() => {
-    let ativo = true;
-    consultarStatusAuth(lojaId)
-      .then((res) => {
-        if (!ativo) return;
-        setErroConexaoLocal(Boolean(res.erroConexao));
-        if (res.ok) {
-          setLojaSenhaRevogada(Boolean(res.lojaSenhaRevogada));
-          if (res.lojaUsuarioRevogado) {
-            setLojaUsuarioRevogado(res.lojaUsuarioRevogado);
-          }
-        }
-      })
-      .catch(() => {});
-    return () => {
-      ativo = false;
-    };
-  }, [lojaId]);
-
   const formatarCronometro = (segs: number) => {
     const min = Math.floor(segs / 60);
     const rem = segs % 60;
     return `${String(min).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
-  };
-
-  const handleTentarReconectar = async () => {
-    if (reconectando) return;
-    setReconectando(true);
-    setErro('');
-    try {
-      if (onRevalidarServidor) {
-        await onRevalidarServidor();
-      }
-      const res = await consultarStatusAuth(lojaId);
-      setErroConexaoLocal(Boolean(res.erroConexao));
-      if (res.ok && res.servidorConfigurado) {
-        setLojaSenhaRevogada(Boolean(res.lojaSenhaRevogada));
-        if (res.lojaUsuarioRevogado) {
-          setLojaUsuarioRevogado(res.lojaUsuarioRevogado);
-        }
-        setAvisoDesbloqueio('✅ Conexão com o servidor restabelecida!');
-      } else {
-        setErro('Ainda sem resposta do servidor em nuvem. Tente novamente em instantes.');
-      }
-    } finally {
-      setReconectando(false);
-    }
   };
 
   const handleVerificarDesbloqueio = async () => {
@@ -223,7 +169,6 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
           setSenhaLogin('');
           setTentativasFalhas(0);
           setSegundosLockout(0);
-          setErroConexaoLocal(false);
           onLimparAvisoSessaoEncerrada?.();
           onLoginServidorSucesso(resMaster.sessao);
           return;
@@ -261,14 +206,12 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
         setSenhaLogin('');
         setTentativasFalhas(0);
         setSegundosLockout(0);
-        setErroConexaoLocal(false);
         onLimparAvisoSessaoEncerrada?.();
         onLoginServidorSucesso(res.sessao);
         return;
       }
 
       if (res.servidorConfigurado === false) {
-        setErroConexaoLocal(true);
         const userNorm = usuarioLogin.trim().toLowerCase();
         const alvo = equipe.find(
           (m) =>
@@ -287,7 +230,8 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
           }
         }
         setErro(
-          '⚠️ Não foi possível validar no servidor em nuvem. Clique em "Tentar Reconectar".'
+          res.error ||
+            'Servidor em nuvem indisponível neste endereço local. Acesse https://techos-assistencia-tecnica.vercel.app'
         );
         return;
       }
@@ -344,7 +288,6 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
   };
 
   const isRevokedTheme = !isMasterMode && modoRedefinirRevogada;
-  const exibirAvisoConexao = erroConexaoLocal || !servidorConfigurado;
 
   const tituloCabecalho = isMasterMode
     ? 'Portal Master — Programador'
@@ -646,48 +589,6 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
               onSubmit={handleSubmitLogin}
               style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}
             >
-              {exibirAvisoConexao && (
-                <div
-                  style={{
-                    background: '#fffbeb',
-                    border: '1px solid #fcd34d',
-                    borderRadius: '12px',
-                    padding: '11px 13px',
-                    color: '#92400e',
-                    fontSize: '0.8rem',
-                    fontWeight: 700,
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: '8px',
-                  }}
-                >
-                  <span>⚠️ Sem resposta do servidor em nuvem no momento.</span>
-                  <button
-                    type="button"
-                    onClick={() => void handleTentarReconectar()}
-                    disabled={reconectando}
-                    style={{
-                      background: '#ffffff',
-                      border: '1px solid #f59e0b',
-                      color: '#92400e',
-                      borderRadius: '8px',
-                      padding: '5px 10px',
-                      fontSize: '0.75rem',
-                      fontWeight: 800,
-                      cursor: reconectando ? 'wait' : 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '5px',
-                    }}
-                  >
-                    <RefreshCw size={12} className={reconectando ? 'animate-spin' : ''} />
-                    <span>{reconectando ? 'Reconectando...' : '🔄 Tentar Reconectar'}</span>
-                  </button>
-                </div>
-              )}
-
               {lojaSenhaRevogada && !isMasterMode && (
                 <div
                   style={{
@@ -797,7 +698,7 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
                     <span>
                       {verificandoDesbloqueio
                         ? 'Verificando...'
-                        : '🔄 Verificar se já foi liberado'}
+                        : 'Verificar se já foi liberado'}
                     </span>
                   </button>
                 </div>

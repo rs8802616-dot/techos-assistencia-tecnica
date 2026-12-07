@@ -171,7 +171,7 @@ export function criarFirebaseCustomToken(sa, uid, claims = {}) {
   return assinarJwtRs256(payload, sa.client_email, sa.private_key);
 }
 
-async function obterAccessTokenAdmin(sa) {
+async function obterAccessTokenAdmin(sa, timeoutMs = 0) {
   const agora = Math.floor(Date.now() / 1000);
   if (
     cachedOAuthToken.token &&
@@ -193,14 +193,19 @@ async function obterAccessTokenAdmin(sa) {
     sa.private_key
   );
 
-  const resp = await fetch('https://oauth2.googleapis.com/token', {
+  const fetchOpts = {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
       grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
       assertion: jwt,
     }),
-  });
+  };
+  if (timeoutMs > 0 && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    fetchOpts.signal = AbortSignal.timeout(timeoutMs);
+  }
+
+  const resp = await fetch('https://oauth2.googleapis.com/token', fetchOpts);
 
   if (!resp.ok) {
     const txt = await resp.text().catch(() => '');
@@ -275,10 +280,14 @@ function docUrl(sa, colecao, docId) {
   )}/${encodeURIComponent(docId)}`;
 }
 
-async function lerDocFirestore(sa, accessToken, colecao, docId) {
-  const resp = await fetch(docUrl(sa, colecao, docId), {
+async function lerDocFirestore(sa, accessToken, colecao, docId, timeoutMs = 0) {
+  const fetchOpts = {
     headers: { Authorization: `Bearer ${accessToken}` },
-  });
+  };
+  if (timeoutMs > 0 && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    fetchOpts.signal = AbortSignal.timeout(timeoutMs);
+  }
+  const resp = await fetch(docUrl(sa, colecao, docId), fetchOpts);
   if (resp.status === 404) return null;
   if (!resp.ok) {
     const txt = await resp.text().catch(() => '');
@@ -379,13 +388,27 @@ function verificarRateLimitStatusIp(ip) {
   return verificarRateLimitBucket(ip, memRateLimitStatus, RATE_LIMIT_STATUS_MAX);
 }
 
+function extrairHostsRequisicao(req) {
+  const candidatos = [req?.headers?.['x-forwarded-host'], req?.headers?.host];
+  const hosts = [];
+  for (const bruto of candidatos) {
+    if (!bruto) continue;
+    const primeiro = String(bruto).split(',')[0].trim().toLowerCase();
+    if (primeiro && !hosts.includes(primeiro)) {
+      hosts.push(primeiro);
+    }
+  }
+  return hosts;
+}
+
 function isOrigemPermitida(req) {
   const origin = req?.headers?.origin;
   if (!origin) return true;
-  const host = req?.headers?.host;
+  const hostsReq = extrairHostsRequisicao(req);
   try {
     const parsedOrigin = new URL(origin);
-    const sameHost = host && parsedOrigin.host.toLowerCase() === String(host).toLowerCase();
+    const originHost = parsedOrigin.host.toLowerCase();
+    const sameHost = hostsReq.includes(originHost);
     const isLocalhost =
       parsedOrigin.hostname === 'localhost' || parsedOrigin.hostname === '127.0.0.1';
     const isVercelPreview = parsedOrigin.hostname.endsWith('.vercel.app');
@@ -546,13 +569,13 @@ async function revogarSessaoServidor(sa, accessToken, lojaId, operadorId, motivo
   }
 }
 
-async function validarSessaoServidor(sa, accessToken, sessao) {
+async function validarSessaoServidor(sa, accessToken, sessao, timeoutMs = 0) {
   if (!sessao || !sessao.sessaoId) {
     return { valida: true };
   }
   try {
     const idDoc = docIdSessao(sessao.lojaId || 'loja-matriz', sessao.operadorId || 'membro_dono');
-    const doc = await lerDocFirestore(sa, accessToken, 'config_sistema', idDoc);
+    const doc = await lerDocFirestore(sa, accessToken, 'config_sistema', idDoc, timeoutMs);
     if (!doc) {
       return { valida: true };
     }
@@ -649,12 +672,12 @@ function aplicarCorsSeguro(req, res) {
   res.setHeader('Vary', 'Origin');
 
   const origin = req?.headers?.origin;
-  const host = req?.headers?.host;
+  const hostsReq = extrairHostsRequisicao(req);
   if (!origin) return;
 
   try {
     const parsedOrigin = new URL(origin);
-    const sameHost = host && parsedOrigin.host.toLowerCase() === String(host).toLowerCase();
+    const sameHost = hostsReq.includes(parsedOrigin.host.toLowerCase());
     const isLocalhost =
       parsedOrigin.hostname === 'localhost' || parsedOrigin.hostname === '127.0.0.1';
     const isVercelPreview = parsedOrigin.hostname.endsWith('.vercel.app');
@@ -885,10 +908,12 @@ export default async function handler(req, res) {
     let motivoEncerramento = '';
 
     try {
-      const accessToken = await obterAccessTokenAdmin(sa);
+      const accessToken = await obterAccessTokenAdmin(sa, 4500);
       const [boot, checkSessao] = await Promise.all([
-        lerDocFirestore(sa, accessToken, 'config_sistema', `bootstrap_${lojaId}`),
-        sessao ? validarSessaoServidor(sa, accessToken, sessao) : Promise.resolve({ valida: true }),
+        lerDocFirestore(sa, accessToken, 'config_sistema', `bootstrap_${lojaId}`, 4500),
+        sessao
+          ? validarSessaoServidor(sa, accessToken, sessao, 4500)
+          : Promise.resolve({ valida: true }),
       ]);
       bootstrapDoc = boot;
       precisaSetup = !bootstrapDoc?.adminInicializado;
