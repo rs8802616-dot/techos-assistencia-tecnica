@@ -52,6 +52,7 @@ export interface EventoAuditoriaServidor {
 export interface RespostaAuthServidor {
   ok: boolean;
   servidorConfigurado?: boolean;
+  erroConexao?: boolean;
   autenticado?: boolean;
   precisaSetup?: boolean;
   temLoginLoja?: boolean;
@@ -82,6 +83,12 @@ export interface RespostaAuthServidor {
 }
 
 const LOJA_ATUAL_KEY = 'assistencia_tec_v1_loja_id';
+
+export function isAmbienteProducaoWeb(): boolean {
+  if (typeof window === 'undefined' || !window.location) return false;
+  const host = String(window.location.hostname || '').toLowerCase();
+  return Boolean(host && host !== 'localhost' && host !== '127.0.0.1');
+}
 
 export function obterLojaIdAtual(): string {
   if (typeof window === 'undefined') return 'loja-matriz';
@@ -161,13 +168,16 @@ async function requisitarAuth(payload: Record<string, unknown>): Promise<Respost
     const resp = await fetch('/api/auth', {
       method: 'POST',
       credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(payload),
     });
     const dados = (await resp.json().catch(() => ({}))) as RespostaAuthServidor;
     if (!resp.ok && dados.ok !== false) {
       return {
         ok: false,
+        servidorConfigurado: isAmbienteProducaoWeb(),
+        erroConexao: resp.status >= 500,
         error: dados.error || `Erro de autenticação (${resp.status}).`,
       };
     }
@@ -175,8 +185,9 @@ async function requisitarAuth(payload: Record<string, unknown>): Promise<Respost
   } catch {
     return {
       ok: false,
-      servidorConfigurado: false,
-      error: 'Servidor de autenticação indisponível no momento (modo local ativo).',
+      servidorConfigurado: isAmbienteProducaoWeb(),
+      erroConexao: true,
+      error: 'Sem resposta do servidor de autenticação no momento. Tente novamente.',
     };
   }
 }
@@ -184,22 +195,44 @@ async function requisitarAuth(payload: Record<string, unknown>): Promise<Respost
 export async function consultarStatusAuth(
   lojaId = obterLojaIdAtual()
 ): Promise<RespostaAuthServidor> {
-  try {
-    const resp = await fetch(`/api/auth?acao=status_auth&lojaId=${encodeURIComponent(lojaId)}`, {
-      method: 'GET',
-      credentials: 'include',
-    });
-    const dados = (await resp.json().catch(() => ({}))) as RespostaAuthServidor;
-    return dados;
-  } catch {
-    return {
-      ok: false,
-      servidorConfigurado: false,
-      autenticado: false,
-      precisaSetup: false,
-      temLoginLoja: false,
-    };
+  const atrasosMs = [0, 500, 1200];
+  for (let i = 0; i < atrasosMs.length; i++) {
+    if (atrasosMs[i] > 0) {
+      await new Promise((resolve) => setTimeout(resolve, atrasosMs[i]));
+    }
+    try {
+      const resp = await fetch(
+        `/api/auth?acao=status_auth&lojaId=${encodeURIComponent(lojaId)}`,
+        {
+          method: 'GET',
+          credentials: 'include',
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
+        }
+      );
+      if (resp.status >= 500) {
+        continue;
+      }
+      const dados = (await resp.json().catch(() => null)) as RespostaAuthServidor | null;
+      if (
+        dados &&
+        typeof dados === 'object' &&
+        (typeof dados.ok === 'boolean' || typeof dados.servidorConfigurado === 'boolean')
+      ) {
+        return dados;
+      }
+    } catch {
+      // tenta novamente
+    }
   }
+  return {
+    ok: false,
+    servidorConfigurado: isAmbienteProducaoWeb(),
+    erroConexao: true,
+    autenticado: false,
+    precisaSetup: false,
+    temLoginLoja: false,
+  };
 }
 
 export async function autenticarFirebaseComCustomToken(customToken?: string): Promise<boolean> {
@@ -377,6 +410,7 @@ export async function sincronizarSessaoFirebase(
   lojaId = obterLojaIdAtual()
 ): Promise<{
   servidorConfigurado: boolean;
+  erroConexao: boolean;
   autenticado: boolean;
   precisaSetup: boolean;
   temLoginLoja: boolean;
@@ -390,6 +424,7 @@ export async function sincronizarSessaoFirebase(
   if (!st.servidorConfigurado) {
     return {
       servidorConfigurado: false,
+      erroConexao: Boolean(st.erroConexao),
       autenticado: false,
       precisaSetup: false,
       temLoginLoja: false,
@@ -404,6 +439,7 @@ export async function sincronizarSessaoFirebase(
     if (ren.ok && ren.sessao) {
       return {
         servidorConfigurado: true,
+        erroConexao: false,
         autenticado: true,
         precisaSetup: false,
         temLoginLoja: Boolean(st.temLoginLoja),
@@ -416,6 +452,7 @@ export async function sincronizarSessaoFirebase(
     if (ren.sessaoEncerrada) {
       return {
         servidorConfigurado: true,
+        erroConexao: false,
         autenticado: false,
         precisaSetup: Boolean(st.precisaSetup),
         temLoginLoja: Boolean(st.temLoginLoja),
@@ -429,6 +466,7 @@ export async function sincronizarSessaoFirebase(
   }
   return {
     servidorConfigurado: true,
+    erroConexao: Boolean(st.erroConexao),
     autenticado: false,
     precisaSetup: Boolean(st.precisaSetup),
     temLoginLoja: Boolean(st.temLoginLoja),

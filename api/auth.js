@@ -780,6 +780,7 @@ export default async function handler(req, res) {
   if (!rl.permitido) {
     return res.status(429).json({
       ok: false,
+      servidorConfigurado: true,
       error: `Muitas requisições seguidas. Aguarde ${rl.retryAfter}s para tentar novamente.`,
       retryAfter: rl.retryAfter,
     });

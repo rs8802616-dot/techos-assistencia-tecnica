@@ -17,6 +17,7 @@ import {
   consultarStatusAuth,
   deslogarCloudSeguro,
   inicializarAdminNuvem,
+  isAmbienteProducaoWeb,
   loginServidor,
   obterLojaIdAtual,
 } from '../lib/authClient';
@@ -174,7 +175,9 @@ export const TelaLoginModal: React.FC<TelaLoginModalProps> = ({
     }
   };
 
-  const modoNuvemObrigatorio = Boolean(servidorConfigProp || servidorConfigurado || sessaoNuvem);
+  const modoNuvemObrigatorio = Boolean(
+    servidorConfigProp || servidorConfigurado || sessaoNuvem || isAmbienteProducaoWeb()
+  );
   const abaEfetiva = modoNuvemObrigatorio ? 'nuvem' : abaModal;
 
   return (

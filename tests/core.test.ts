@@ -1164,4 +1164,12 @@ test('Medidor de forca de senha, limite de tentativas e deteccao de dispositivo'
   const dispositivo = obterDescricaoDispositivo();
   assert.equal(typeof dispositivo, 'string');
   assert.ok(dispositivo.length > 0);
+
+  const raiz = path.resolve(import.meta.dirname, '..');
+  const gateCode = fs.readFileSync(
+    path.join(raiz, 'src', 'components', 'TelaLoginGate.tsx'),
+    'utf8'
+  );
+  assert.equal(gateCode.includes('Acesso direto'), false);
+  assert.equal(gateCode.includes('Modo Local no PC'), false);
 });

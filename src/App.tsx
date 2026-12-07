@@ -85,6 +85,7 @@ import {
   SessaoServidor,
   deslogarCloudSeguro,
   escutarEventosSessaoLocal,
+  isAmbienteProducaoWeb,
   montarMembroDaSessao,
   notificarEventoSessaoLocal,
   obterLojaIdAtual,
@@ -193,7 +194,10 @@ export default function App() {
   const [sessaoNuvem, setSessaoNuvem] = useState<SessaoServidor | null>(null);
   const [statusNuvem, setStatusNuvem] = useState<StatusSyncNuvem>('offline');
   const [verificandoSessao, setVerificandoSessao] = useState<boolean>(true);
-  const [servidorAuthConfigurado, setServidorAuthConfigurado] = useState<boolean>(false);
+  const [servidorAuthConfigurado, setServidorAuthConfigurado] = useState<boolean>(() =>
+    isAmbienteProducaoWeb()
+  );
+  const [erroConexaoAuth, setErroConexaoAuth] = useState<boolean>(false);
   const [precisaSetupNuvem, setPrecisaSetupNuvem] = useState<boolean>(false);
   const [sessaoLocalAutorizada, setSessaoLocalAutorizada] = useState<boolean>(false);
   const [avisoSessaoEncerrada, setAvisoSessaoEncerrada] = useState<string>('');
@@ -442,38 +446,37 @@ export default function App() {
     []
   );
 
-  useEffect(() => {
-    let ativo = true;
+  const revalidarSessaoInicial = useCallback(async () => {
     const lojaId = obterLojaIdAtual();
-    sincronizarSessaoFirebase(lojaId)
-      .then((res) => {
-        if (!ativo) return;
-        setServidorAuthConfigurado(Boolean(res.servidorConfigurado));
-        setPrecisaSetupNuvem(Boolean(res.precisaSetup));
-        setLojaSenhaRevogada(Boolean(res.lojaSenhaRevogada));
-        setLojaUsuarioRevogado(res.lojaUsuarioRevogado || null);
-        if (res.autenticado && res.sessao) {
-          setSessaoNuvem(res.sessao);
-          setAvisoSessaoEncerrada('');
-          void carregarOuSubirLojaNuvem(res.sessao);
-        } else {
-          setSessaoNuvem(null);
-          setStatusNuvem('offline');
-          if (res.sessaoEncerrada && res.motivoEncerramento) {
-            setAvisoSessaoEncerrada(res.motivoEncerramento);
-          }
+    try {
+      const res = await sincronizarSessaoFirebase(lojaId);
+      setServidorAuthConfigurado(Boolean(res.servidorConfigurado));
+      setErroConexaoAuth(Boolean(res.erroConexao));
+      setPrecisaSetupNuvem(Boolean(res.precisaSetup));
+      setLojaSenhaRevogada(Boolean(res.lojaSenhaRevogada));
+      setLojaUsuarioRevogado(res.lojaUsuarioRevogado || null);
+      if (res.autenticado && res.sessao) {
+        setSessaoNuvem(res.sessao);
+        setAvisoSessaoEncerrada('');
+        void carregarOuSubirLojaNuvem(res.sessao);
+      } else {
+        setSessaoNuvem(null);
+        setStatusNuvem('offline');
+        if (res.sessaoEncerrada && res.motivoEncerramento) {
+          setAvisoSessaoEncerrada(res.motivoEncerramento);
         }
-      })
-      .catch(() => {
-        if (ativo) setStatusNuvem('offline');
-      })
-      .finally(() => {
-        if (ativo) setVerificandoSessao(false);
-      });
-    return () => {
-      ativo = false;
-    };
+      }
+    } catch {
+      setErroConexaoAuth(true);
+      setStatusNuvem('offline');
+    } finally {
+      setVerificandoSessao(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void revalidarSessaoInicial();
+  }, [revalidarSessaoInicial]);
 
   // Logout automático por inatividade (30 min Admin / 60 min Loja/Funcionário)
   useEffect(() => {
@@ -1602,6 +1605,8 @@ export default function App() {
       logoBase64={config.logoBase64}
       servidorConfigurado={servidorAuthConfigurado}
       precisaSetupInicial={precisaSetupNuvem}
+      erroConexaoServidor={erroConexaoAuth}
+      onRevalidarServidor={revalidarSessaoInicial}
       lojaSenhaRevogadaInicial={lojaSenhaRevogada}
       lojaUsuarioRevogadoInicial={lojaUsuarioRevogado}
       avisoSessaoEncerrada={avisoSessaoEncerrada}
@@ -1609,6 +1614,8 @@ export default function App() {
       onSetupConcluido={() => setPrecisaSetupNuvem(false)}
       onLoginServidorSucesso={(novaSessao) => {
         setSessaoNuvem(novaSessao);
+        setServidorAuthConfigurado(true);
+        setErroConexaoAuth(false);
         setPrecisaSetupNuvem(false);
         setAvisoSessaoEncerrada('');
         setLojaSenhaRevogada(false);
