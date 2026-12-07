@@ -1,18 +1,22 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
+  Activity,
   Crown,
-  Database,
-  Download,
   Eye,
   EyeOff,
   ImagePlus,
   KeyRound,
+  Lock,
+  LogOut,
   Plus,
+  RefreshCw,
+  RotateCcw,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Store,
   Trash2,
-  Upload,
+  Unlock,
   Users,
 } from 'lucide-react';
 import {
@@ -26,14 +30,21 @@ import {
   PermissoesMembro,
 } from '../types';
 import {
+  avaliarForcaSenha,
   criarHashComSalt,
   gerarIdLocal,
   validarPoliticaSenha,
 } from '../utils/security';
 import {
+  EventoAuditoriaServidor,
+  SessaoAtivaServidor,
   SessaoServidor,
   cadastrarOuAtualizarCredencialServidor,
   consultarStatusAuth,
+  encerrarSessaoRemotaServidor,
+  listarSegurancaServidor,
+  revogarLockoutServidor,
+  revogarSenhaLojaServidor,
 } from '../lib/authClient';
 import { obterDataLocalISO } from '../lib/dateUtils';
 import { comprimirImagemLocal, PERFIL_LOGO_LOJA } from '../lib/imageCompressor';
@@ -49,9 +60,29 @@ interface ConfiguracoesModalProps {
   onFechar: () => void;
   onSalvarConfig: (nova: ConfigAssistencia) => void;
   onSalvarEquipe: (novaEquipe: MembroEquipe[]) => void;
-  onExportarBackup: () => Promise<void>;
-  onImportarBackup: (file: File) => Promise<void>;
+  onSessaoNuvemAtualizada?: (nova: SessaoServidor) => void;
   onLimparParaUsoLimpo: () => Promise<void>;
+}
+
+function IndicadorForca({ senha }: { senha: string }) {
+  if (!senha) return null;
+  const res = avaliarForcaSenha(senha);
+  return (
+    <div className="mt-1.5 space-y-1">
+      <div className="flex gap-1">
+        {[1, 2, 3, 4].map((step) => (
+          <div
+            key={step}
+            className="h-1 flex-1 rounded-full transition-colors"
+            style={{ background: res.pontos >= step ? res.cor : 'rgba(148,163,184,0.28)' }}
+          />
+        ))}
+      </div>
+      <div className="text-[11px] font-bold" style={{ color: res.cor }}>
+        Força: {res.label}
+      </div>
+    </div>
+  );
 }
 
 export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
@@ -62,11 +93,10 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
   onFechar,
   onSalvarConfig,
   onSalvarEquipe,
-  onExportarBackup,
-  onImportarBackup,
+  onSessaoNuvemAtualizada,
   onLimparParaUsoLimpo,
 }) => {
-  const [aba, setAba] = useState<'loja' | 'termos' | 'equipe' | 'backup'>('loja');
+  const [aba, setAba] = useState<'loja' | 'termos' | 'equipe' | 'seguranca'>('loja');
   const [formConfig, setFormConfig] = useState<ConfigAssistencia>(config);
   const [avisoSalvo, setAvisoSalvo] = useState('');
 
@@ -80,15 +110,51 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
   // Form Credenciais Nuvem (Admin e Login da Loja / Funcionário)
   const [lojaCredUsuario, setLojaCredUsuario] = useState('loja');
   const [lojaCredSenha, setLojaCredSenha] = useState('');
+  const [lojaCredConfirmarSenha, setLojaCredConfirmarSenha] = useState('');
   const [mostrarLojaCredSenha, setMostrarLojaCredSenha] = useState(false);
+
   const [adminCredUsuario, setAdminCredUsuario] = useState(sessaoNuvem?.usuario || 'admin');
+  const [adminCredSenhaAtual, setAdminCredSenhaAtual] = useState('');
   const [adminCredSenha, setAdminCredSenha] = useState('');
+  const [adminCredConfirmarSenha, setAdminCredConfirmarSenha] = useState('');
   const [mostrarAdminCredSenha, setMostrarAdminCredSenha] = useState(false);
+
   const [salvandoCredNuvem, setSalvandoCredNuvem] = useState(false);
   const [erroCredNuvem, setErroCredNuvem] = useState('');
   const [sucessoCredNuvem, setSucessoCredNuvem] = useState('');
 
+  // Estado Aba Segurança & Sessões
+  const [carregandoSeguranca, setCarregandoSeguranca] = useState(false);
+  const [sessoesAtivas, setSessoesAtivas] = useState<SessaoAtivaServidor[]>([]);
+  const [eventosAuditoria, setEventosAuditoria] = useState<EventoAuditoriaServidor[]>([]);
+  const [lojaSenhaRevogadaStatus, setLojaSenhaRevogadaStatus] = useState(false);
+  const [filtroAuditoria, setFiltroAuditoria] = useState<'todos' | 'sucesso' | 'falha'>('todos');
+  const [buscaAuditoria, setBuscaAuditoria] = useState('');
+  const [msgSeguranca, setMsgSeguranca] = useState('');
+  const [erroSeguranca, setErroSeguranca] = useState('');
+  const [executandoAcaoSeg, setExecutandoAcaoSeg] = useState(false);
+
   useVoltarHierarquico(visivel, onFechar);
+
+  const carregarPainelSeguranca = React.useCallback(async () => {
+    if (!sessaoNuvem?.lojaId) return;
+    setCarregandoSeguranca(true);
+    setErroSeguranca('');
+    try {
+      const res = await listarSegurancaServidor(sessaoNuvem.lojaId);
+      if (!res.ok) {
+        setErroSeguranca(res.error || 'Não foi possível carregar os dados de segurança.');
+        return;
+      }
+      setSessoesAtivas(res.sessoesAtivas || []);
+      setEventosAuditoria(res.eventosAuditoria || []);
+      setLojaSenhaRevogadaStatus(Boolean(res.lojaSenhaRevogada));
+      if (res.adminUsuario) setAdminCredUsuario(res.adminUsuario);
+      if (res.lojaUsuario) setLojaCredUsuario(res.lojaUsuario);
+    } finally {
+      setCarregandoSeguranca(false);
+    }
+  }, [sessaoNuvem?.lojaId]);
 
   React.useEffect(() => {
     if (!visivel) return;
@@ -97,7 +163,12 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
     setErroCredNuvem('');
     setSucessoCredNuvem('');
     setLojaCredSenha('');
+    setLojaCredConfirmarSenha('');
+    setAdminCredSenhaAtual('');
     setAdminCredSenha('');
+    setAdminCredConfirmarSenha('');
+    setMsgSeguranca('');
+    setErroSeguranca('');
 
     if (sessaoNuvem?.lojaId) {
       let ativo = true;
@@ -106,6 +177,7 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
           if (!ativo) return;
           if (res.adminUsuario) setAdminCredUsuario(res.adminUsuario);
           if (res.lojaUsuario) setLojaCredUsuario(res.lojaUsuario);
+          setLojaSenhaRevogadaStatus(Boolean(res.lojaSenhaRevogada));
         })
         .catch(() => {});
       return () => {
@@ -114,12 +186,34 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
     }
   }, [visivel, config, sessaoNuvem?.lojaId]);
 
+  React.useEffect(() => {
+    if (!visivel || aba !== 'seguranca' || !sessaoNuvem?.lojaId) return;
+    void carregarPainelSeguranca();
+  }, [visivel, aba, sessaoNuvem?.lojaId, carregarPainelSeguranca]);
+
+  const auditoriaFiltrada = useMemo(() => {
+    let base = eventosAuditoria;
+    if (filtroAuditoria === 'sucesso') base = base.filter((e) => e.sucesso);
+    if (filtroAuditoria === 'falha') base = base.filter((e) => !e.sucesso);
+    const q = buscaAuditoria.trim().toLowerCase();
+    if (q) {
+      base = base.filter(
+        (e) =>
+          String(e.usuario || '').toLowerCase().includes(q) ||
+          String(e.acao || '').toLowerCase().includes(q) ||
+          String(e.motivo || '').toLowerCase().includes(q) ||
+          String(e.dispositivoInfo || '').toLowerCase().includes(q)
+      );
+    }
+    return base;
+  }, [eventosAuditoria, filtroAuditoria, buscaAuditoria]);
+
   if (!visivel) return null;
 
   const handleSalvarDados = (e: React.FormEvent) => {
     e.preventDefault();
     onSalvarConfig(formConfig);
-    setAvisoSalvo('Configurações salvas localmente com sucesso!');
+    setAvisoSalvo('Configurações salvas com sucesso!');
     setTimeout(() => setAvisoSalvo(''), 2500);
   };
 
@@ -203,7 +297,7 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
   const handleDefinirSenhaMembro = async (membroId: string) => {
     const alvo = equipe.find((m) => m.id === membroId);
     const senha = window.prompt(
-      'Digite a nova senha (mín. 8 caracteres com letras e números, ou deixe vazio para remover do login local):'
+      'Digite a nova senha (mín. 8 caracteres com letras e números, ou deixe vazio para limpar local):'
     );
     if (senha === null) return;
     if (!senha.trim()) {
@@ -240,12 +334,84 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
     );
   };
 
+  const handleDesbloquearLockout = async () => {
+    if (!sessaoNuvem?.lojaId || executandoAcaoSeg) return;
+    setExecutandoAcaoSeg(true);
+    setMsgSeguranca('');
+    setErroSeguranca('');
+    try {
+      const res = await revogarLockoutServidor(sessaoNuvem.lojaId);
+      if (!res.ok && !res.revogado) {
+        setErroSeguranca(res.error || 'Não foi possível liberar o bloqueio agora.');
+        return;
+      }
+      setMsgSeguranca(
+        '🔓 Bloqueio de 15 minutos e contador de tentativas incorretas foram zerados no servidor!'
+      );
+      await carregarPainelSeguranca();
+    } finally {
+      setExecutandoAcaoSeg(false);
+    }
+  };
+
+  const handleRevogarSenhaLoja = async () => {
+    if (!sessaoNuvem?.lojaId || executandoAcaoSeg) return;
+    if (
+      !window.confirm(
+        'Deseja revogar a senha atual da Loja / Funcionário?\n\nA sessão ativa da loja será desconectada e o próximo acesso exigirá o cadastro de uma nova senha na tela de login.'
+      )
+    ) {
+      return;
+    }
+    setExecutandoAcaoSeg(true);
+    setMsgSeguranca('');
+    setErroSeguranca('');
+    try {
+      const res = await revogarSenhaLojaServidor(sessaoNuvem.lojaId);
+      if (!res.ok) {
+        setErroSeguranca(res.error || 'Não foi possível revogar a senha da loja.');
+        return;
+      }
+      setLojaSenhaRevogadaStatus(true);
+      setMsgSeguranca(
+        `🔑 Senha da Loja (@${res.lojaUsuario || lojaCredUsuario}) revogada! No próximo acesso, será exibida a tela "Cadastrar Nova Senha".`
+      );
+      await carregarPainelSeguranca();
+    } finally {
+      setExecutandoAcaoSeg(false);
+    }
+  };
+
+  const handleDesconectarSessao = async (sessaoAlvo: SessaoAtivaServidor) => {
+    if (!sessaoNuvem?.lojaId || executandoAcaoSeg) return;
+    setExecutandoAcaoSeg(true);
+    setMsgSeguranca('');
+    setErroSeguranca('');
+    try {
+      const res = await encerrarSessaoRemotaServidor({
+        operadorId: sessaoAlvo.operadorId,
+        lojaId: sessaoNuvem.lojaId,
+        motivo: `Sessão desconectada pelo Administrador (${sessaoNuvem.nome}).`,
+      });
+      if (!res.ok) {
+        setErroSeguranca(res.error || 'Falha ao desconectar sessão.');
+        return;
+      }
+      setMsgSeguranca(
+        `🚪 Sessão de @${sessaoAlvo.usuario} (${sessaoAlvo.dispositivoInfo}) encerrada no servidor.`
+      );
+      await carregarPainelSeguranca();
+    } finally {
+      setExecutandoAcaoSeg(false);
+    }
+  };
+
   return (
     <div className="tela-relatorio-cheia">
       <div className="cabecalho-relatorio">
         <div className="flex items-center gap-2">
           <Settings size={18} />
-          <h2>Configurações da Assistência, Logo, Equipe & Backup Local</h2>
+          <h2>Configurações da Assistência, Logo, Equipe &amp; Segurança</h2>
         </div>
         <button type="button" onClick={onFechar} className="btn-voltar-rel">
           ← Voltar
@@ -258,7 +424,7 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
             { id: 'loja' as const, label: '🏪 Dados, Logo & PIX' },
             { id: 'termos' as const, label: '🛡️ Garantia & Termos da OS' },
             { id: 'equipe' as const, label: `👥 Equipe & Comissão (${equipe.length})` },
-            { id: 'backup' as const, label: '💾 Banco Local & Backup' },
+            { id: 'seguranca' as const, label: '🛡️ Segurança & Sessões' },
           ].map((t) => (
             <button
               key={t.id}
@@ -477,7 +643,7 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
               />
             </div>
             <button type="submit" className="btn-salvar px-6">
-              Salvar Termos & Garantia
+              Salvar Termos &amp; Garantia
             </button>
           </form>
         )}
@@ -490,7 +656,7 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
                   <div>
                     <div className="text-sm font-black flex items-center gap-2">
                       <KeyRound size={16} className="text-sky-400" />
-                      <span>Login da Loja (Funcionário) & Senha do Administrador na Nuvem</span>
+                      <span>Login da Loja (Funcionário) &amp; Senha do Administrador na Nuvem</span>
                     </div>
                     <p className="text-xs text-slate-300 mt-0.5">
                       O login da <b>Loja</b> libera apenas OS, PDV, Orçamentos, Clientes e Caixa —
@@ -501,7 +667,7 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
 
                 {erroCredNuvem && (
                   <div className="p-2.5 rounded-xl bg-rose-500/20 border border-rose-400/40 text-rose-200 text-xs font-bold">
-                    {erroCredNuvem}
+                    ⚠️ {erroCredNuvem}
                   </div>
                 )}
                 {sucessoCredNuvem && (
@@ -548,6 +714,19 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
                           {mostrarLojaCredSenha ? <EyeOff size={14} /> : <Eye size={14} />}
                         </button>
                       </div>
+                      <IndicadorForca senha={lojaCredSenha} />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                        Confirmar Nova Senha da Loja
+                      </label>
+                      <input
+                        type={mostrarLojaCredSenha ? 'text' : 'password'}
+                        className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs outline-none focus:border-emerald-400"
+                        value={lojaCredConfirmarSenha}
+                        onChange={(e) => setLojaCredConfirmarSenha(e.target.value)}
+                        placeholder="Repita exatamente a nova senha"
+                      />
                     </div>
                     <button
                       type="button"
@@ -558,6 +737,10 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
                         const pol = validarPoliticaSenha(lojaCredSenha, lojaCredUsuario);
                         if (!pol.valido) {
                           setErroCredNuvem(`Loja: ${pol.erro}`);
+                          return;
+                        }
+                        if (lojaCredSenha.trim() !== lojaCredConfirmarSenha.trim()) {
+                          setErroCredNuvem('Loja: A confirmação de senha não confere.');
                           return;
                         }
                         setSalvandoCredNuvem(true);
@@ -594,7 +777,11 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
                           );
                           setLojaCredUsuario(userLimpo);
                           setLojaCredSenha('');
-                          setSucessoCredNuvem(`Login da Loja "@${userLimpo}" atualizado na nuvem!`);
+                          setLojaCredConfirmarSenha('');
+                          setLojaSenhaRevogadaStatus(false);
+                          setSucessoCredNuvem(
+                            `Login da Loja "@${userLimpo}" atualizado e sessões anteriores encerradas por segurança!`
+                          );
                         } finally {
                           setSalvandoCredNuvem(false);
                         }
@@ -623,6 +810,18 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
                       />
                     </div>
                     <div>
+                      <label className="block text-[11px] font-bold text-amber-300 mb-1">
+                        Senha Atual do Administrador (obrigatória)
+                      </label>
+                      <input
+                        type={mostrarAdminCredSenha ? 'text' : 'password'}
+                        className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-amber-500/50 text-white text-xs outline-none focus:border-amber-400"
+                        value={adminCredSenhaAtual}
+                        onChange={(e) => setAdminCredSenhaAtual(e.target.value)}
+                        placeholder="Digite sua senha atual para autorizar"
+                      />
+                    </div>
+                    <div>
                       <label className="block text-[11px] font-bold text-slate-300 mb-1">
                         Nova Senha Admin (mín. 8 chars, letras + números)
                       </label>
@@ -642,6 +841,19 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
                           {mostrarAdminCredSenha ? <EyeOff size={14} /> : <Eye size={14} />}
                         </button>
                       </div>
+                      <IndicadorForca senha={adminCredSenha} />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                        Confirmar Nova Senha Admin
+                      </label>
+                      <input
+                        type={mostrarAdminCredSenha ? 'text' : 'password'}
+                        className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs outline-none focus:border-sky-400"
+                        value={adminCredConfirmarSenha}
+                        onChange={(e) => setAdminCredConfirmarSenha(e.target.value)}
+                        placeholder="Repita exatamente a nova senha"
+                      />
                     </div>
                     <button
                       type="button"
@@ -649,9 +861,19 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
                       onClick={async () => {
                         setErroCredNuvem('');
                         setSucessoCredNuvem('');
+                        if (!adminCredSenhaAtual.trim()) {
+                          setErroCredNuvem(
+                            'Admin: Informe sua Senha Atual para confirmar a alteração.'
+                          );
+                          return;
+                        }
                         const pol = validarPoliticaSenha(adminCredSenha, adminCredUsuario);
                         if (!pol.valido) {
                           setErroCredNuvem(`Admin: ${pol.erro}`);
+                          return;
+                        }
+                        if (adminCredSenha.trim() !== adminCredConfirmarSenha.trim()) {
+                          setErroCredNuvem('Admin: A confirmação de senha não confere.');
                           return;
                         }
                         setSalvandoCredNuvem(true);
@@ -659,6 +881,7 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
                           const res = await cadastrarOuAtualizarCredencialServidor({
                             usuario: adminCredUsuario,
                             senha: adminCredSenha,
+                            senhaAtual: adminCredSenhaAtual,
                             nome: sessaoNuvem.nome || 'Administrador',
                             cargo: 'Dono / Administrador',
                             operadorId: 'membro_dono',
@@ -669,9 +892,16 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
                             setErroCredNuvem(res.error || 'Erro ao atualizar Admin.');
                             return;
                           }
+                          if (res.sessao) {
+                            onSessaoNuvemAtualizada?.(res.sessao);
+                          }
                           setAdminCredUsuario(res.usuario || adminCredUsuario.trim().toLowerCase());
+                          setAdminCredSenhaAtual('');
                           setAdminCredSenha('');
-                          setSucessoCredNuvem('Credencial do Administrador atualizada com sucesso!');
+                          setAdminCredConfirmarSenha('');
+                          setSucessoCredNuvem(
+                            'Credencial do Administrador atualizada com sucesso (demais aparelhos desconectados)!'
+                          );
                         } finally {
                           setSalvandoCredNuvem(false);
                         }
@@ -800,93 +1030,274 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
           </div>
         )}
 
-        {aba === 'backup' && (() => {
+        {aba === 'seguranca' && (() => {
           const statsMidia = obterEstatisticasImagensCache();
           return (
-          <div className="space-y-4">
-            <div className="bg-sky-50 border border-sky-200 rounded-xl p-4 space-y-2 text-xs text-sky-950">
-              <div className="font-extrabold text-sm flex items-center gap-2">
-                <ShieldCheck size={17} className="text-sky-700" />
-                <span>Arquitetura Híbrida (Local PC + Cloud Firestore Seguro)</span>
-              </div>
-              <p>
-                Seus dados ficam salvos instantaneamente no navegador (<b>localStorage + IndexedDB</b>{' '}
-                com prefixo <code>assistencia_tec_v1_</code>) e, quando autenticado em{' '}
-                <b>Operadores / Trocar → Firebase Nuvem</b>, sincronizam com segurança em{' '}
-                <code>gen-lang-client-0672680374</code> com regras zero-leitura-pública, senhas
-                PBKDF2-SHA256 no servidor e bloqueio automático contra força bruta.
-              </p>
-              <div className="pt-1.5 border-t border-sky-200 font-bold text-sky-900">
-                Fotos otimizadas no banco local: <b>{statsMidia.totalFotos} foto(s)</b> •{' '}
-                <b>{statsMidia.totalKB} KB</b> (máx. ~55 KB/foto de OS)
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
-                <div className="font-extrabold text-sm text-slate-900 flex items-center gap-2">
-                  <Download size={16} className="text-emerald-600" />
-                  <span>Exportar Backup Completo (JSON)</span>
+            <div className="space-y-4">
+              {/* Resumo de Segurança Ativa */}
+              <div className="bg-sky-50 border border-sky-200 rounded-xl p-4 space-y-2 text-xs text-sky-950">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-extrabold text-sm flex items-center gap-2">
+                    <ShieldCheck size={17} className="text-sky-700" />
+                    <span>Proteção Ativa na Nuvem (Firebase Enterprise + Cookie HttpOnly)</span>
+                  </div>
+                  {sessaoNuvem && (
+                    <button
+                      type="button"
+                      onClick={() => void carregarPainelSeguranca()}
+                      disabled={carregandoSeguranca}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-white border border-sky-200 text-sky-800 font-bold cursor-pointer"
+                    >
+                      <RefreshCw size={12} className={carregandoSeguranca ? 'animate-spin' : ''} />
+                      <span>Atualizar Painel</span>
+                    </button>
+                  )}
                 </div>
-                <p className="text-xs text-slate-600">
-                  Baixa um arquivo único contendo todas as OS, clientes, estoque, vendas, despesas, caixa e fotos.
+                <p>
+                  Credenciais criptografadas com <b>PBKDF2-SHA256 (210 mil iterações + Pepper)</b>,
+                  cookie <code>HttpOnly</code> assinado por HMAC, controle de{' '}
+                  <b>sessão única por conta</b>, bloqueio automático após 5 tentativas falhas (15
+                  min) e logout automático por inatividade (30 min Admin / 60 min Loja).
                 </p>
-                <button type="button" onClick={onExportarBackup} className="btn-salvar w-full">
-                  Baixar Backup Agora
+                <div className="pt-1.5 border-t border-sky-200 font-bold text-sky-900">
+                  Mídias em cache local otimizado: <b>{statsMidia.totalFotos} foto(s)</b> •{' '}
+                  <b>{statsMidia.totalKB} KB</b>
+                </div>
+              </div>
+
+              {msgSeguranca && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-extrabold">
+                  {msgSeguranca}
+                </div>
+              )}
+              {erroSeguranca && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-300 text-rose-800 text-xs font-extrabold">
+                  ⚠️ {erroSeguranca}
+                </div>
+              )}
+
+              {sessaoNuvem ? (
+                <>
+                  {/* Ações de Controle e Emergência */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5">
+                      <div className="font-extrabold text-sm text-slate-900 flex items-center gap-2">
+                        <Unlock size={16} className="text-sky-600" />
+                        <span>Desbloquear Tentativas de Login (15 min)</span>
+                      </div>
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        Se um funcionário ou operador excedeu 5 tentativas erradas e ficou bloqueado,
+                        libere o acesso imediatamente sem aguardar 15 minutos.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void handleDesbloquearLockout()}
+                        disabled={executandoAcaoSeg}
+                        className="w-full py-2.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Unlock size={14} />
+                        <span>Desbloquear Tentativas Agora</span>
+                      </button>
+                    </div>
+
+                    <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="font-extrabold text-sm text-slate-900 flex items-center gap-2">
+                          <RotateCcw size={16} className="text-violet-600" />
+                          <span>Revogar Senha da Loja</span>
+                        </div>
+                        {lojaSenhaRevogadaStatus && (
+                          <span className="px-2 py-0.5 rounded-full bg-violet-100 text-violet-800 text-[10px] font-black">
+                            Aguardando Nova Senha
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        Desconecta a Loja e obriga o cadastro de uma nova senha forte na própria
+                        tela de login no próximo acesso.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void handleRevogarSenhaLoja()}
+                        disabled={executandoAcaoSeg}
+                        className="w-full py-2.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Lock size={14} />
+                        <span>Forçar Troca de Senha da Loja</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Sessões Ativas */}
+                  <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                      <div className="font-extrabold text-xs uppercase text-slate-800 flex items-center gap-1.5">
+                        <Activity size={14} className="text-emerald-600" />
+                        <span>Sessões Ativas Agora ({sessoesAtivas.length})</span>
+                      </div>
+                    </div>
+                    <div className="divide-y divide-slate-200">
+                      {carregandoSeguranca && sessoesAtivas.length === 0 ? (
+                        <div className="p-4 text-xs text-slate-500 text-center">
+                          Consultando sessões na nuvem...
+                        </div>
+                      ) : sessoesAtivas.length === 0 ? (
+                        <div className="p-4 text-xs text-slate-500 text-center">
+                          Nenhuma outra sessão ativa registrada no momento.
+                        </div>
+                      ) : (
+                        sessoesAtivas.map((s) => (
+                          <div
+                            key={`${s.operadorId}_${s.sessaoId}`}
+                            className="p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="space-y-0.5">
+                              <div className="font-extrabold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                                <span>{s.nome || s.usuario}</span>
+                                <span className="text-slate-500 font-mono">@{s.usuario}</span>
+                                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10px] font-bold">
+                                  {s.role}
+                                </span>
+                                {s.atual && (
+                                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black">
+                                    Este aparelho
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-600">
+                                {s.dispositivoInfo} • IP {s.ipMascarado} • Login em {s.dataLogin}
+                              </div>
+                            </div>
+                            {!s.atual && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDesconectarSessao(s)}
+                                disabled={executandoAcaoSeg}
+                                className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <LogOut size={13} />
+                                <span>Desconectar</span>
+                              </button>
+                            )}
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Auditoria de Login e Segurança */}
+                  <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-extrabold text-xs uppercase text-slate-800 flex items-center gap-1.5">
+                        <ShieldAlert size={14} className="text-amber-600" />
+                        <span>Auditoria de Login &amp; Segurança ({auditoriaFiltrada.length})</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {[
+                          { id: 'todos' as const, label: 'Todos' },
+                          { id: 'sucesso' as const, label: 'Sucesso' },
+                          { id: 'falha' as const, label: 'Falhas & Alertas' },
+                        ].map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setFiltroAuditoria(f.id)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                              filtroAuditoria === f.id
+                                ? 'bg-slate-900 text-white'
+                                : 'bg-white border border-slate-200 text-slate-700'
+                            }`}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                        <input
+                          value={buscaAuditoria}
+                          onChange={(e) => setBuscaAuditoria(e.target.value)}
+                          placeholder="Filtrar usuário ou ação..."
+                          className="px-2.5 py-1 rounded-lg border border-slate-200 text-xs bg-white outline-none focus:border-sky-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="divide-y divide-slate-200">
+                      {auditoriaFiltrada.length === 0 ? (
+                        <div className="p-4 text-xs text-slate-500 text-center">
+                          Nenhum evento de auditoria encontrado para este filtro.
+                        </div>
+                      ) : (
+                        auditoriaFiltrada.slice(0, 40).map((ev) => (
+                          <div
+                            key={ev.id}
+                            className="p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="space-y-0.5 min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                                    ev.sucesso
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-rose-100 text-rose-800'
+                                  }`}
+                                >
+                                  {ev.acao}
+                                </span>
+                                <span className="font-extrabold text-slate-900">
+                                  @{ev.usuario || 'sistema'}
+                                </span>
+                                {ev.role && (
+                                  <span className="text-[11px] text-slate-500">({ev.role})</span>
+                                )}
+                              </div>
+                              <div className="text-slate-700">{ev.motivo}</div>
+                              <div className="text-[11px] text-slate-500">
+                                {ev.dispositivoInfo || 'Navegador Web'} • IP{' '}
+                                {ev.ipMascarado || 'oculto'}
+                              </div>
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-500 shrink-0">
+                              {ev.dataHora}
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-xs text-amber-900 font-bold">
+                  Sessão em modo local offline. Conecte em modo nuvem para gerenciar sessões remotas
+                  e desbloqueio centralizado.
+                </div>
+              )}
+
+              <div className="bg-rose-50 border border-rose-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="font-extrabold text-sm text-rose-900">
+                    Começar Sistema do Zero (Limpar Dados de Demonstração)
+                  </div>
+                  <div className="text-xs text-rose-700">
+                    Remove os exemplos iniciais de OS, clientes, despesas e peças para você cadastrar
+                    seus dados reais.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (
+                      window.confirm(
+                        'Deseja apagar todas as OS, vendas, despesas, clientes e itens atuais para começar limpo do zero?'
+                      )
+                    ) {
+                      await onLimparParaUsoLimpo();
+                    }
+                  }}
+                  className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer"
+                >
+                  Zerar Banco Local
                 </button>
               </div>
-
-              <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
-                <div className="font-extrabold text-sm text-slate-900 flex items-center gap-2">
-                  <Upload size={16} className="text-sky-600" />
-                  <span>Restaurar Backup (JSON)</span>
-                </div>
-                <p className="text-xs text-slate-600">
-                  Importa um backup exportado anteriormente para este computador ou outro PC.
-                </p>
-                <label className="w-full py-2.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer">
-                  <Database size={15} />
-                  <span>Selecionar Arquivo .json</span>
-                  <input
-                    type="file"
-                    accept="application/json,.json"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) onImportarBackup(f);
-                      e.target.value = '';
-                    }}
-                  />
-                </label>
-              </div>
             </div>
-
-            <div className="bg-rose-50 border border-rose-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="font-extrabold text-sm text-rose-900">
-                  Começar Sistema do Zero (Limpar Dados de Demonstração)
-                </div>
-                <div className="text-xs text-rose-700">
-                  Remove os exemplos iniciais de OS, clientes, despesas e peças para você cadastrar seus dados reais.
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  if (
-                    window.confirm(
-                      'Deseja apagar todas as OS, vendas, despesas, clientes e itens atuais para começar limpo do zero?'
-                    )
-                  ) {
-                    await onLimparParaUsoLimpo();
-                  }
-                }}
-                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer"
-              >
-                Zerar Banco Local
-              </button>
-            </div>
-          </div>
           );
         })()}
       </div>

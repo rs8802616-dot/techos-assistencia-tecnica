@@ -9,6 +9,7 @@ import {
   PermissoesMembro,
 } from '../types';
 import { auth, firebaseConfigurado } from './firebase';
+import { obterDescricaoDispositivo } from '../utils/security';
 
 export interface SessaoServidor {
   uid: string;
@@ -18,7 +19,34 @@ export interface SessaoServidor {
   nome: string;
   usuario: string;
   operadorId: string;
+  sessaoId?: string;
   permissoes?: Record<string, boolean> | null;
+}
+
+export interface SessaoAtivaServidor {
+  sessaoId: string;
+  operadorId: string;
+  usuario: string;
+  nome: string;
+  role: string;
+  dispositivoInfo: string;
+  ipMascarado: string;
+  dataLogin: string;
+  atual: boolean;
+}
+
+export interface EventoAuditoriaServidor {
+  id: string;
+  timestamp: number;
+  dataHora: string;
+  usuario: string;
+  nome?: string;
+  role?: string;
+  acao: string;
+  sucesso: boolean;
+  motivo: string;
+  dispositivoInfo?: string;
+  ipMascarado?: string;
 }
 
 export interface RespostaAuthServidor {
@@ -27,6 +55,12 @@ export interface RespostaAuthServidor {
   autenticado?: boolean;
   precisaSetup?: boolean;
   temLoginLoja?: boolean;
+  lojaSenhaRevogada?: boolean;
+  lojaUsuarioRevogado?: string | null;
+  senhaRevogada?: boolean;
+  usuarioRevogado?: string | null;
+  sessaoEncerrada?: boolean;
+  motivoEncerramento?: string;
   adminUsuario?: string | null;
   lojaUsuario?: string | null;
   uid?: string;
@@ -38,7 +72,13 @@ export interface RespostaAuthServidor {
   error?: string;
   bloqueado?: boolean;
   segundosRestantes?: number;
+  tentativas?: number;
   tentativasRestantes?: number;
+  revogado?: boolean;
+  revogadoEm?: number;
+  revogada?: boolean;
+  sessoesAtivas?: SessaoAtivaServidor[];
+  eventosAuditoria?: EventoAuditoriaServidor[];
 }
 
 const LOJA_ATUAL_KEY = 'assistencia_tec_v1_loja_id';
@@ -182,7 +222,12 @@ export async function inicializarAdminNuvem(params: {
   lojaSenha?: string;
 }): Promise<RespostaAuthServidor> {
   const lojaId = params.lojaId || obterLojaIdAtual();
-  const res = await requisitarAuth({ acao: 'inicializar_admin', ...params, lojaId });
+  const res = await requisitarAuth({
+    acao: 'inicializar_admin',
+    ...params,
+    lojaId,
+    dispositivoInfo: obterDescricaoDispositivo(),
+  });
   if (res.ok && res.customToken) {
     salvarLojaIdAtual(lojaId);
     await autenticarFirebaseComCustomToken(res.customToken);
@@ -196,7 +241,31 @@ export async function loginServidor(params: {
   lojaId?: string;
 }): Promise<RespostaAuthServidor> {
   const lojaId = params.lojaId || obterLojaIdAtual();
-  const res = await requisitarAuth({ acao: 'login', ...params, lojaId });
+  const res = await requisitarAuth({
+    acao: 'login',
+    ...params,
+    lojaId,
+    dispositivoInfo: obterDescricaoDispositivo(),
+  });
+  if (res.ok && res.customToken) {
+    salvarLojaIdAtual(lojaId);
+    await autenticarFirebaseComCustomToken(res.customToken);
+  }
+  return res;
+}
+
+export async function redefinirSenhaRevogadaServidor(params: {
+  usuario?: string;
+  novaSenha: string;
+  lojaId?: string;
+}): Promise<RespostaAuthServidor> {
+  const lojaId = params.lojaId || obterLojaIdAtual();
+  const res = await requisitarAuth({
+    acao: 'redefinir_senha_revogada',
+    ...params,
+    lojaId,
+    dispositivoInfo: obterDescricaoDispositivo(),
+  });
   if (res.ok && res.customToken) {
     salvarLojaIdAtual(lojaId);
     await autenticarFirebaseComCustomToken(res.customToken);
@@ -217,6 +286,7 @@ export async function renovarTokenServidor(
 export async function cadastrarOuAtualizarCredencialServidor(params: {
   usuario: string;
   senha: string;
+  senhaAtual?: string;
   nome: string;
   cargo: string;
   operadorId: string;
@@ -227,11 +297,73 @@ export async function cadastrarOuAtualizarCredencialServidor(params: {
     acao: 'cadastrar_ou_atualizar_credencial',
     ...params,
     lojaId: params.lojaId || obterLojaIdAtual(),
+    dispositivoInfo: obterDescricaoDispositivo(),
   });
 }
 
-export async function deslogarCloudSeguro(): Promise<void> {
-  await requisitarAuth({ acao: 'logout' });
+export async function verificarSessaoAtivaServidor(
+  lojaId = obterLojaIdAtual()
+): Promise<RespostaAuthServidor> {
+  return requisitarAuth({ acao: 'verificar_sessao', lojaId });
+}
+
+export async function checarStatusLockoutServidor(params: {
+  usuario?: string;
+  lojaId?: string;
+}): Promise<RespostaAuthServidor> {
+  return requisitarAuth({
+    acao: 'checar_status_lockout',
+    usuario: params.usuario || '',
+    lojaId: params.lojaId || obterLojaIdAtual(),
+  });
+}
+
+export async function revogarLockoutServidor(
+  lojaId = obterLojaIdAtual()
+): Promise<RespostaAuthServidor> {
+  return requisitarAuth({
+    acao: 'revogar_lockout',
+    lojaId,
+    dispositivoInfo: obterDescricaoDispositivo(),
+  });
+}
+
+export async function revogarSenhaLojaServidor(
+  lojaId = obterLojaIdAtual()
+): Promise<RespostaAuthServidor> {
+  return requisitarAuth({
+    acao: 'revogar_senha_loja',
+    lojaId,
+    dispositivoInfo: obterDescricaoDispositivo(),
+  });
+}
+
+export async function encerrarSessaoRemotaServidor(params: {
+  operadorId: string;
+  motivo?: string;
+  lojaId?: string;
+}): Promise<RespostaAuthServidor> {
+  return requisitarAuth({
+    acao: 'encerrar_sessao_remota',
+    operadorId: params.operadorId,
+    motivo: params.motivo,
+    lojaId: params.lojaId || obterLojaIdAtual(),
+    dispositivoInfo: obterDescricaoDispositivo(),
+  });
+}
+
+export async function listarSegurancaServidor(
+  lojaId = obterLojaIdAtual()
+): Promise<RespostaAuthServidor> {
+  return requisitarAuth({ acao: 'listar_seguranca', lojaId });
+}
+
+export async function deslogarCloudSeguro(motivo?: string): Promise<void> {
+  await requisitarAuth({
+    acao: 'logout',
+    motivo: motivo || 'Logout voluntário',
+    dispositivoInfo: obterDescricaoDispositivo(),
+  });
   if (auth) {
     try {
       await signOut(auth);
@@ -248,6 +380,10 @@ export async function sincronizarSessaoFirebase(
   autenticado: boolean;
   precisaSetup: boolean;
   temLoginLoja: boolean;
+  lojaSenhaRevogada: boolean;
+  lojaUsuarioRevogado: string | null;
+  sessaoEncerrada: boolean;
+  motivoEncerramento?: string;
   sessao: SessaoServidor | null;
 }> {
   const st = await consultarStatusAuth(lojaId);
@@ -257,6 +393,9 @@ export async function sincronizarSessaoFirebase(
       autenticado: false,
       precisaSetup: false,
       temLoginLoja: false,
+      lojaSenhaRevogada: false,
+      lojaUsuarioRevogado: null,
+      sessaoEncerrada: false,
       sessao: null,
     };
   }
@@ -268,7 +407,23 @@ export async function sincronizarSessaoFirebase(
         autenticado: true,
         precisaSetup: false,
         temLoginLoja: Boolean(st.temLoginLoja),
+        lojaSenhaRevogada: Boolean(st.lojaSenhaRevogada),
+        lojaUsuarioRevogado: st.lojaUsuarioRevogado || null,
+        sessaoEncerrada: false,
         sessao: ren.sessao,
+      };
+    }
+    if (ren.sessaoEncerrada) {
+      return {
+        servidorConfigurado: true,
+        autenticado: false,
+        precisaSetup: Boolean(st.precisaSetup),
+        temLoginLoja: Boolean(st.temLoginLoja),
+        lojaSenhaRevogada: Boolean(st.lojaSenhaRevogada),
+        lojaUsuarioRevogado: st.lojaUsuarioRevogado || null,
+        sessaoEncerrada: true,
+        motivoEncerramento: ren.error,
+        sessao: null,
       };
     }
   }
@@ -277,6 +432,50 @@ export async function sincronizarSessaoFirebase(
     autenticado: false,
     precisaSetup: Boolean(st.precisaSetup),
     temLoginLoja: Boolean(st.temLoginLoja),
+    lojaSenhaRevogada: Boolean(st.lojaSenhaRevogada),
+    lojaUsuarioRevogado: st.lojaUsuarioRevogado || null,
+    sessaoEncerrada: Boolean(st.sessaoEncerrada),
+    motivoEncerramento: st.motivoEncerramento,
     sessao: null,
   };
+}
+
+export type EventoSessaoLocal =
+  | { type: 'NEW_LOGIN'; operadorId: string; sessaoId?: string; dispositivo?: string }
+  | { type: 'LOGOUT'; motivo?: string };
+
+const CANAL_SESSAO_LOCAL = 'techos_session_channel';
+
+export function notificarEventoSessaoLocal(evento: EventoSessaoLocal): void {
+  if (typeof window === 'undefined' || !('BroadcastChannel' in window)) return;
+  try {
+    const ch = new BroadcastChannel(CANAL_SESSAO_LOCAL);
+    ch.postMessage(evento);
+    ch.close();
+  } catch {
+    // ignora
+  }
+}
+
+export function escutarEventosSessaoLocal(
+  callback: (evento: EventoSessaoLocal) => void
+): () => void {
+  if (typeof window === 'undefined' || !('BroadcastChannel' in window)) {
+    return () => {};
+  }
+  try {
+    const ch = new BroadcastChannel(CANAL_SESSAO_LOCAL);
+    const handler = (ev: MessageEvent) => {
+      if (ev.data && typeof ev.data === 'object' && ev.data.type) {
+        callback(ev.data as EventoSessaoLocal);
+      }
+    };
+    ch.addEventListener('message', handler);
+    return () => {
+      ch.removeEventListener('message', handler);
+      ch.close();
+    };
+  } catch {
+    return () => {};
+  }
 }

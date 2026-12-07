@@ -4,6 +4,69 @@
  */
 
 export const MIN_CARACTERES_SENHA = 8;
+export const MAX_TENTATIVAS_LOGIN = 5;
+
+export interface ForcaSenhaResultado {
+  pontos: 0 | 1 | 2 | 3 | 4;
+  nivel: 'fraca' | 'media' | 'forte';
+  label: string;
+  cor: string;
+}
+
+export function avaliarForcaSenha(senha: string): ForcaSenhaResultado {
+  const s = String(senha || '');
+  if (!s) {
+    return { pontos: 0, nivel: 'fraca', label: 'Digite uma senha', cor: '#94a3b8' };
+  }
+  const low = s.trim().toLowerCase();
+  const temLetraENumero = /[A-Za-zÀ-ÿ]/.test(s) && /[0-9]/.test(s);
+  if (s.length < MIN_CARACTERES_SENHA || SENHAS_BLOQUEADAS.has(low) || !temLetraENumero) {
+    return {
+      pontos: 1,
+      nivel: 'fraca',
+      label: !temLetraENumero && s.length >= MIN_CARACTERES_SENHA
+        ? 'Fraca (use letras e números)'
+        : 'Fraca',
+      cor: '#dc2626',
+    };
+  }
+
+  let bonus = 0;
+  if (s.length >= 11) bonus += 1;
+  if (/[a-zà-ÿ]/.test(s) && /[A-ZÀ-Ÿ]/.test(s)) bonus += 1;
+  if (/[^A-Za-zÀ-ÿ0-9]/.test(s)) bonus += 1;
+
+  if (bonus >= 3) {
+    return { pontos: 4, nivel: 'forte', label: 'Muito Forte', cor: '#16a34a' };
+  }
+  if (bonus === 2) {
+    return { pontos: 3, nivel: 'forte', label: 'Forte', cor: '#16a34a' };
+  }
+  return { pontos: 2, nivel: 'media', label: 'Média', cor: '#d97706' };
+}
+
+export function obterDescricaoDispositivo(): string {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return 'Dispositivo Desconhecido';
+  }
+  const ua = navigator.userAgent || '';
+
+  let os = 'Dispositivo';
+  if (/android/i.test(ua)) os = '📱 Celular/Tablet Android';
+  else if (/iphone|ipad|ipod/i.test(ua)) os = '🍎 iPhone/iPad Apple';
+  else if (/windows/i.test(ua)) os = '💻 Computador Windows';
+  else if (/macintosh|mac os x/i.test(ua)) os = '🖥️ Computador Mac';
+  else if (/linux/i.test(ua)) os = '🐧 Computador Linux';
+
+  let browser = '';
+  if (/edg/i.test(ua)) browser = 'Edge';
+  else if (/opr\//i.test(ua) || /opera/i.test(ua)) browser = 'Opera';
+  else if (/chrome|crios/i.test(ua)) browser = 'Chrome';
+  else if (/safari/i.test(ua)) browser = 'Safari';
+  else if (/firefox|fxios/i.test(ua)) browser = 'Firefox';
+
+  return browser ? `${os} (${browser})` : os;
+}
 
 export const SENHAS_BLOQUEADAS = new Set([
   '12345678',

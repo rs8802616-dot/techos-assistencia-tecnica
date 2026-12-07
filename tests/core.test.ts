@@ -24,7 +24,13 @@ import {
 } from '../src/lib/localDatabase.ts';
 import { calcularCrc16Pix, gerarPayloadPix } from '../src/utils/pixUtils.ts';
 import { adicionarDiasIso } from '../src/lib/dateUtils.ts';
-import { sanitizeUserForSession, validarPoliticaSenha } from '../src/utils/security.ts';
+import {
+  avaliarForcaSenha,
+  MAX_TENTATIVAS_LOGIN,
+  obterDescricaoDispositivo,
+  sanitizeUserForSession,
+  validarPoliticaSenha,
+} from '../src/utils/security.ts';
 import {
   validarDataUrlImagemSegura,
   validarImagemBinariaSegura,
@@ -1134,4 +1140,28 @@ test('RBAC Admin vs Loja/Funcionario: bloqueia financeiro/config e impede escala
   assert.equal(membroSessaoLoja.permissoes.configuracoes, false);
   assert.equal(membroSessaoLoja.permissoes.gerenciar_estoque, false);
   assert.equal(membroSessaoLoja.permissoes.vender_balcao, true);
+});
+
+test('Medidor de forca de senha, limite de tentativas e deteccao de dispositivo', () => {
+  assert.equal(MAX_TENTATIVAS_LOGIN, 5);
+
+  const vazia = avaliarForcaSenha('');
+  assert.equal(vazia.pontos, 0);
+  assert.equal(vazia.nivel, 'fraca');
+
+  const comum = avaliarForcaSenha('12345678');
+  assert.equal(comum.nivel, 'fraca');
+  assert.equal(comum.pontos, 1);
+
+  const media = avaliarForcaSenha('oficina2');
+  assert.equal(media.nivel, 'media');
+  assert.equal(media.pontos, 2);
+
+  const forte = avaliarForcaSenha('TechOS@2026!');
+  assert.equal(forte.nivel, 'forte');
+  assert.equal(forte.pontos, 4);
+
+  const dispositivo = obterDescricaoDispositivo();
+  assert.equal(typeof dispositivo, 'string');
+  assert.ok(dispositivo.length > 0);
 });

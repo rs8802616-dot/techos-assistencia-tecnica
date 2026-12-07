@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -8,7 +8,6 @@ import {
   ClipboardList,
   Crown,
   DollarSign,
-  Download,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -56,12 +55,9 @@ import {
   converterOrcamentoEmOs,
   criarOsRetornoGarantia,
   EntradaReposicaoEstoque,
-  exportarBackupCompleto,
   inicializarBancoLocalSeNecessario,
   limparParaUsoLimpo,
   preencherFotosPadraoEstoque,
-  restaurarBackupCompleto,
-  validarEstruturaBackup,
 } from './lib/localDatabase';
 import { lerJsonStorage, salvarJsonStorage } from './lib/safeStorage';
 import {
@@ -88,10 +84,13 @@ import { gerarIdLocal } from './utils/security';
 import {
   SessaoServidor,
   deslogarCloudSeguro,
+  escutarEventosSessaoLocal,
   montarMembroDaSessao,
+  notificarEventoSessaoLocal,
   obterLojaIdAtual,
   obterPermissoesPorRole,
   sincronizarSessaoFirebase,
+  verificarSessaoAtivaServidor,
 } from './lib/authClient';
 import {
   StatusSyncNuvem,
@@ -197,6 +196,9 @@ export default function App() {
   const [servidorAuthConfigurado, setServidorAuthConfigurado] = useState<boolean>(false);
   const [precisaSetupNuvem, setPrecisaSetupNuvem] = useState<boolean>(false);
   const [sessaoLocalAutorizada, setSessaoLocalAutorizada] = useState<boolean>(false);
+  const [avisoSessaoEncerrada, setAvisoSessaoEncerrada] = useState<string>('');
+  const [lojaSenhaRevogada, setLojaSenhaRevogada] = useState<boolean>(false);
+  const [lojaUsuarioRevogado, setLojaUsuarioRevogado] = useState<string | null>(null);
   const hidratandoNuvemRef = useRef<boolean>(false);
 
   const membroAtivo = useMemo(() => {
@@ -339,16 +341,16 @@ export default function App() {
         sincronizarColecaoNuvem(lojaAlvo, 'movimentacoes_caixa', movimentacoesCaixa, {
           apenasCriacao: !ehAdminNuvem,
         }),
-        sincronizarColecaoNuvem(lojaAlvo, 'despesas', despesas, {
-          permitirRemocao: ehAdminNuvem,
-        }),
         sincronizarLogsNovosNuvem(lojaAlvo, logsAuditoria.slice(0, 100)),
       ];
 
       if (ehAdminNuvem) {
         tarefas.unshift(
           salvarConfigAssistenciaNuvem(lojaAlvo, config),
-          sincronizarColecaoNuvem(lojaAlvo, 'equipe', equipe, { permitirRemocao: true })
+          sincronizarColecaoNuvem(lojaAlvo, 'equipe', equipe, { permitirRemocao: true }),
+          sincronizarColecaoNuvem(lojaAlvo, 'despesas', despesas, {
+            permitirRemocao: true,
+          })
         );
       }
 
@@ -413,6 +415,33 @@ export default function App() {
     }
   };
 
+  const encerrarSessaoComMotivo = useCallback(
+    async (motivo?: string, chamarApiLogout = true) => {
+      setMenuAtivo(false);
+      setModalConfigVisivel(false);
+      setModalRelatoriosVisivel(false);
+      setModalGraficosVisivel(false);
+      setModalDespesasVisivel(false);
+      setModalReposicaoVisivel(false);
+      setModalCadastroItem(false);
+      setModalLoginVisivel(false);
+
+      if (chamarApiLogout) {
+        await deslogarCloudSeguro(motivo || 'Logout');
+        notificarEventoSessaoLocal({ type: 'LOGOUT', motivo });
+      }
+
+      setSessaoNuvem(null);
+      setSessaoLocalAutorizada(false);
+      setStatusNuvem('offline');
+      if (motivo) {
+        setAvisoSessaoEncerrada(motivo);
+      }
+      mostrarToast(motivo ? 'Sessão encerrada por segurança.' : 'Sessão encerrada com segurança.');
+    },
+    []
+  );
+
   useEffect(() => {
     let ativo = true;
     const lojaId = obterLojaIdAtual();
@@ -421,12 +450,18 @@ export default function App() {
         if (!ativo) return;
         setServidorAuthConfigurado(Boolean(res.servidorConfigurado));
         setPrecisaSetupNuvem(Boolean(res.precisaSetup));
+        setLojaSenhaRevogada(Boolean(res.lojaSenhaRevogada));
+        setLojaUsuarioRevogado(res.lojaUsuarioRevogado || null);
         if (res.autenticado && res.sessao) {
           setSessaoNuvem(res.sessao);
+          setAvisoSessaoEncerrada('');
           void carregarOuSubirLojaNuvem(res.sessao);
         } else {
           setSessaoNuvem(null);
           setStatusNuvem('offline');
+          if (res.sessaoEncerrada && res.motivoEncerramento) {
+            setAvisoSessaoEncerrada(res.motivoEncerramento);
+          }
         }
       })
       .catch(() => {
@@ -440,19 +475,100 @@ export default function App() {
     };
   }, []);
 
+  // Logout automático por inatividade (30 min Admin / 60 min Loja/Funcionário)
+  useEffect(() => {
+    if (!sessaoLiberada) return;
+    const limiteMs = ehAdminAtivo ? 30 * 60 * 1000 : 60 * 60 * 1000;
+    let timerId: number | undefined;
+    let ultimoReset = 0;
+
+    const agendarTimeout = (forcar = false) => {
+      const agora = Date.now();
+      if (!forcar && agora - ultimoReset < 5000) return;
+      ultimoReset = agora;
+      if (timerId) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        void encerrarSessaoComMotivo(
+          'Sessão encerrada automaticamente por inatividade para proteger a loja.',
+          true
+        );
+      }, limiteMs);
+    };
+
+    const onAtividade = () => agendarTimeout(false);
+    const eventos: Array<keyof WindowEventMap> = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'touchstart',
+      'scroll',
+    ];
+    eventos.forEach((ev) => window.addEventListener(ev, onAtividade, { passive: true }));
+    agendarTimeout(true);
+
+    return () => {
+      if (timerId) window.clearTimeout(timerId);
+      eventos.forEach((ev) => window.removeEventListener(ev, onAtividade));
+    };
+  }, [sessaoLiberada, ehAdminAtivo, encerrarSessaoComMotivo]);
+
+  // Monitoramento de sessão única e revogação remota (outras abas + servidor)
+  useEffect(() => {
+    if (!sessaoNuvem) return;
+
+    const unsubLocal = escutarEventosSessaoLocal((ev) => {
+      if (
+        ev.type === 'NEW_LOGIN' &&
+        ev.operadorId === sessaoNuvem.operadorId &&
+        ev.sessaoId &&
+        sessaoNuvem.sessaoId &&
+        ev.sessaoId !== sessaoNuvem.sessaoId
+      ) {
+        void encerrarSessaoComMotivo(
+          'Você foi desconectado porque esta conta entrou em outra aba ou dispositivo.',
+          false
+        );
+      } else if (ev.type === 'LOGOUT') {
+        void encerrarSessaoComMotivo(ev.motivo || 'Sessão encerrada em outra aba.', false);
+      }
+    });
+
+    const checarServidor = async () => {
+      const res = await verificarSessaoAtivaServidor(sessaoNuvem.lojaId);
+      if (res.sessaoEncerrada) {
+        void encerrarSessaoComMotivo(
+          res.motivoEncerramento || 'Sua sessão foi encerrada por segurança.',
+          false
+        );
+      }
+    };
+
+    const intervaloId = window.setInterval(() => {
+      void checarServidor();
+    }, 25000);
+
+    const onFoco = () => {
+      void checarServidor();
+    };
+    const onVisivel = () => {
+      if (document.visibilityState === 'visible') {
+        void checarServidor();
+      }
+    };
+
+    window.addEventListener('focus', onFoco);
+    document.addEventListener('visibilitychange', onVisivel);
+
+    return () => {
+      unsubLocal();
+      window.clearInterval(intervaloId);
+      window.removeEventListener('focus', onFoco);
+      document.removeEventListener('visibilitychange', onVisivel);
+    };
+  }, [sessaoNuvem, encerrarSessaoComMotivo]);
+
   const handleSairSessao = async () => {
-    setMenuAtivo(false);
-    setModalConfigVisivel(false);
-    setModalRelatoriosVisivel(false);
-    setModalGraficosVisivel(false);
-    setModalDespesasVisivel(false);
-    setModalReposicaoVisivel(false);
-    setModalCadastroItem(false);
-    await deslogarCloudSeguro();
-    setSessaoNuvem(null);
-    setSessaoLocalAutorizada(false);
-    setStatusNuvem('offline');
-    mostrarToast('Sessão encerrada com segurança.');
+    await encerrarSessaoComMotivo('', true);
   };
 
   useEffect(() => {
@@ -1449,68 +1565,6 @@ export default function App() {
     mostrarToast(`Recebimento de ${formatarMoeda(valor)} registrado.`);
   };
 
-  // Backup / Restauração
-  const handleExportarBackup = async () => {
-    if (!podeConfigurar) {
-      mostrarToast('Acesso restrito ao Administrador.');
-      return;
-    }
-    const backup = await exportarBackupCompleto({
-      config,
-      equipe,
-      clientes,
-      estoque,
-      ordens,
-      orcamentos,
-      vendas,
-      sessoesCaixa,
-      movimentacoesCaixa,
-      despesas,
-      logsAuditoria,
-    });
-    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `backup_assistencia_${obterDataLocalISO()}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
-    mostrarToast('Backup JSON baixado com sucesso!');
-  };
-
-  const handleImportarBackup = async (file: File) => {
-    if (!podeConfigurar) {
-      mostrarToast('Acesso restrito ao Administrador.');
-      return;
-    }
-    try {
-      const texto = await file.text();
-      const parsed = JSON.parse(texto);
-      if (!validarEstruturaBackup(parsed)) {
-        alert('Arquivo de backup inválido ou incompatível com este aplicativo.');
-        return;
-      }
-      const restaurado = await restaurarBackupCompleto(parsed);
-      setConfig(restaurado.config);
-      setEquipe(restaurado.equipe);
-      setClientes(restaurado.clientes);
-      setEstoque(restaurado.estoque);
-      setOrdens(restaurado.ordens);
-      setOrcamentos(restaurado.orcamentos);
-      setVendas(restaurado.vendas);
-      setSessoesCaixa(restaurado.sessoesCaixa);
-      setMovimentacoesCaixa(restaurado.movimentacoesCaixa);
-      setDespesas(restaurado.despesas);
-      setLogsAuditoria(restaurado.logsAuditoria);
-      tocarSomSucesso(config.somAtivo);
-      mostrarToast('Backup restaurado com sucesso!');
-    } catch {
-      alert('Não foi possível ler o arquivo de backup.');
-    }
-  };
-
   const handleLimparParaUsoLimpo = async () => {
     if (!podeConfigurar) {
       mostrarToast('Acesso restrito ao Administrador.');
@@ -1548,10 +1602,22 @@ export default function App() {
       logoBase64={config.logoBase64}
       servidorConfigurado={servidorAuthConfigurado}
       precisaSetupInicial={precisaSetupNuvem}
+      lojaSenhaRevogadaInicial={lojaSenhaRevogada}
+      lojaUsuarioRevogadoInicial={lojaUsuarioRevogado}
+      avisoSessaoEncerrada={avisoSessaoEncerrada}
+      onLimparAvisoSessaoEncerrada={() => setAvisoSessaoEncerrada('')}
       onSetupConcluido={() => setPrecisaSetupNuvem(false)}
       onLoginServidorSucesso={(novaSessao) => {
         setSessaoNuvem(novaSessao);
         setPrecisaSetupNuvem(false);
+        setAvisoSessaoEncerrada('');
+        setLojaSenhaRevogada(false);
+        setLojaUsuarioRevogado(null);
+        notificarEventoSessaoLocal({
+          type: 'NEW_LOGIN',
+          operadorId: novaSessao.operadorId,
+          sessaoId: novaSessao.sessaoId,
+        });
         const perms = obterPermissoesPorRole(novaSessao.role).permissoes;
         setAbaPrincipal(perms.ver_relatorios ? 'dashboard' : 'pdv');
         void carregarOuSubirLojaNuvem(novaSessao);
@@ -1560,6 +1626,7 @@ export default function App() {
       onLoginLocalSucesso={(m) => {
         setMembroAtivoId(m.id);
         setSessaoLocalAutorizada(true);
+        setAvisoSessaoEncerrada('');
         setAbaPrincipal(m.permissoes.ver_relatorios ? 'dashboard' : 'pdv');
         mostrarToast(`Sessão iniciada como ${m.nome}.`);
       }}
@@ -1879,34 +1946,20 @@ export default function App() {
 
           {/* Rodapé Compacto do Menu Retrátil */}
           <div className="p-2.5 border-t border-white/10 space-y-2 shrink-0 bg-slate-950/40">
-            <div className={`grid ${podeConfigurar ? 'grid-cols-3' : 'grid-cols-1'} gap-1`}>
+            <div className={`grid ${podeConfigurar ? 'grid-cols-2' : 'grid-cols-1'} gap-1.5`}>
               {podeConfigurar && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMenuAtivo(false);
-                      setModalConfigVisivel(true);
-                    }}
-                    className="py-1.5 px-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white text-[10.5px] font-semibold flex flex-col items-center gap-1 cursor-pointer transition-colors"
-                    title="Configurações, Logo, PIX & Equipe"
-                  >
-                    <Settings size={13} />
-                    <span>Config.</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMenuAtivo(false);
-                      handleExportarBackup();
-                    }}
-                    className="py-1.5 px-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white text-[10.5px] font-semibold flex flex-col items-center gap-1 cursor-pointer transition-colors"
-                    title="Baixar Backup JSON"
-                  >
-                    <Download size={13} />
-                    <span>Backup</span>
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuAtivo(false);
+                    setModalConfigVisivel(true);
+                  }}
+                  className="py-1.5 px-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white text-[10.5px] font-semibold flex flex-col items-center gap-1 cursor-pointer transition-colors"
+                  title="Configurações, Logo, Equipe & Segurança"
+                >
+                  <Settings size={13} />
+                  <span>Config.</span>
+                </button>
               )}
               <button
                 type="button"
@@ -2246,7 +2299,6 @@ export default function App() {
                 onAbrirGraficosBI={
                   podeVerFinanceiro ? () => setModalGraficosVisivel(true) : undefined
                 }
-                onExportarBackup={handleExportarBackup}
               />
             )}
 
@@ -2974,8 +3026,7 @@ export default function App() {
           setEquipe(nova);
           mostrarToast('Equipe atualizada.');
         }}
-        onExportarBackup={handleExportarBackup}
-        onImportarBackup={handleImportarBackup}
+        onSessaoNuvemAtualizada={(nova) => setSessaoNuvem(nova)}
         onLimparParaUsoLimpo={handleLimparParaUsoLimpo}
       />
 
@@ -2985,6 +3036,7 @@ export default function App() {
         membroAtual={membroAtivo}
         nomeLoja={config.nome}
         sessaoNuvem={sessaoNuvem}
+        servidorConfigurado={servidorAuthConfigurado}
         onFechar={() => setModalLoginVisivel(false)}
         onTrocarMembro={(m) => {
           if (sessaoNuvem && !ehAdminAtivo) {

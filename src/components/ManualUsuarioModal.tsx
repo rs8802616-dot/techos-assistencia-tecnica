@@ -64,13 +64,14 @@ export const ManualUsuarioModal: React.FC<ManualUsuarioModalProps> = ({ visivel,
 
           <div className="p-3 rounded-xl bg-amber-50 border border-amber-200">
             <div className="font-extrabold text-amber-900 text-sm mb-1">
-              4. Funcionamento 100% Local & Backup
+              4. Nuvem Segura (Firebase) &amp; Proteção de Acesso
             </div>
             <p>
-              Todos os dados ficam gravados neste computador, sem usar nenhuma API externa ou banco
-              dos seus outros apps. Sempre que quiser guardar uma cópia de segurança (ou levar para
-              outro PC/servidor futuro), abra <b>Configurações → Banco Local & Backup</b> e clique em{' '}
-              <b>Baixar Backup Agora</b>.
+              Os dados sincronizam automaticamente com segurança em nuvem (Cloud Firestore),
+              separando o acesso de <b>Administrador</b> (total + financeiro) e <b>Loja /
+              Funcionário</b> (OS, balcão e atendimento). Em{' '}
+              <b>Configurações → 🛡️ Segurança &amp; Sessões</b>, o Administrador acompanha sessões
+              ativas, auditoria de login e desbloqueio imediato.
             </p>
           </div>
         </div>

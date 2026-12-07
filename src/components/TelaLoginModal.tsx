@@ -11,7 +11,7 @@ import {
   Users,
 } from 'lucide-react';
 import { MembroEquipe } from '../types';
-import { validarPoliticaSenha, verificarSenhaComHash } from '../utils/security';
+import { obterDescricaoDispositivo, validarPoliticaSenha, verificarSenhaComHash } from '../utils/security';
 import {
   SessaoServidor,
   consultarStatusAuth,
@@ -29,6 +29,7 @@ interface TelaLoginModalProps {
   membroAtual: MembroEquipe;
   nomeLoja?: string;
   sessaoNuvem?: SessaoServidor | null;
+  servidorConfigurado?: boolean;
   onFechar: () => void;
   onTrocarMembro: (membro: MembroEquipe) => void;
   onSessaoNuvemAlterada?: (sessao: SessaoServidor | null) => void;
@@ -41,13 +42,14 @@ export const TelaLoginModal: React.FC<TelaLoginModalProps> = ({
   membroAtual,
   nomeLoja = 'Minha Assistência Técnica',
   sessaoNuvem = null,
+  servidorConfigurado: servidorConfigProp,
   onFechar,
   onTrocarMembro,
   onSessaoNuvemAlterada,
   onSincronizarAgora,
 }) => {
   const [abaModal, setAbaModal] = useState<'operadores' | 'nuvem'>(
-    sessaoNuvem ? 'nuvem' : 'operadores'
+    sessaoNuvem || servidorConfigProp ? 'nuvem' : 'operadores'
   );
   const [selecionadoId, setSelecionadoId] = useState<string>(membroAtual.id);
   const [senha, setSenha] = useState('');
@@ -164,13 +166,16 @@ export const TelaLoginModal: React.FC<TelaLoginModalProps> = ({
   const handleLogoutNuvem = async () => {
     setCarregandoNuvem(true);
     try {
-      await deslogarCloudSeguro();
+      await deslogarCloudSeguro('Sessão encerrada pelo menu da conta.');
       onSessaoNuvemAlterada?.(null);
-      setMsgSucessoNuvem('Sessão na nuvem encerrada. O modo local segue disponível.');
+      onFechar();
     } finally {
       setCarregandoNuvem(false);
     }
   };
+
+  const modoNuvemObrigatorio = Boolean(servidorConfigProp || servidorConfigurado || sessaoNuvem);
+  const abaEfetiva = modoNuvemObrigatorio ? 'nuvem' : abaModal;
 
   return (
     <div className="modal-overlay">
@@ -178,43 +183,45 @@ export const TelaLoginModal: React.FC<TelaLoginModalProps> = ({
         <div className="cabecalho-modal">
           <div className="flex items-center gap-2">
             <Users size={18} className="text-sky-600" />
-            <h3>Operadores & Autenticação Segura</h3>
+            <h3>{modoNuvemObrigatorio ? 'Sessão & Conta Conectada' : 'Operadores & Autenticação Segura'}</h3>
           </div>
           <button type="button" onClick={onFechar} className="btn-fechar-modal">
             ✕
           </button>
         </div>
 
-        {/* Alternador entre Operador Local e Sessão Cloud */}
-        <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200">
-          <button
-            type="button"
-            onClick={() => setAbaModal('operadores')}
-            className={`py-2 px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-              abaModal === 'operadores'
-                ? 'bg-white text-slate-900 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Users size={14} />
-            <span>Operadores Locais</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setAbaModal('nuvem')}
-            className={`py-2 px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-              abaModal === 'nuvem'
-                ? 'bg-white text-sky-700 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Cloud size={14} />
-            <span>Firebase Nuvem</span>
-            {sessaoNuvem && <span className="w-2 h-2 rounded-full bg-emerald-500" />}
-          </button>
-        </div>
+        {/* Alternador entre Operador Local e Sessão Cloud apenas quando não há servidor ativo */}
+        {!modoNuvemObrigatorio && (
+          <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200">
+            <button
+              type="button"
+              onClick={() => setAbaModal('operadores')}
+              className={`py-2 px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                abaEfetiva === 'operadores'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Users size={14} />
+              <span>Operadores Locais</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAbaModal('nuvem')}
+              className={`py-2 px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                abaEfetiva === 'nuvem'
+                  ? 'bg-white text-sky-700 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Cloud size={14} />
+              <span>Firebase Nuvem</span>
+              {sessaoNuvem && <span className="w-2 h-2 rounded-full bg-emerald-500" />}
+            </button>
+          </div>
+        )}
 
-        {abaModal === 'operadores' ? (
+        {abaEfetiva === 'operadores' ? (
           <form onSubmit={handleConfirmarLocal} className="space-y-3">
             <div className="space-y-1.5 max-h-56 overflow-y-auto">
               {equipe
@@ -319,6 +326,9 @@ export const TelaLoginModal: React.FC<TelaLoginModalProps> = ({
                     Usuário: <b>@{sessaoNuvem.usuario}</b> ({sessaoNuvem.role})
                   </div>
                   <div>
+                    Dispositivo: <span>{obterDescricaoDispositivo()}</span>
+                  </div>
+                  <div>
                     Loja/Tenant: <code>{sessaoNuvem.lojaId}</code>
                   </div>
                 </div>
@@ -337,7 +347,7 @@ export const TelaLoginModal: React.FC<TelaLoginModalProps> = ({
                     className="px-3 py-2 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
                   >
                     <LogOut size={14} />
-                    <span>Sair da Nuvem</span>
+                    <span>Trocar Conta / Sair</span>
                   </button>
                   <button
                     type="button"

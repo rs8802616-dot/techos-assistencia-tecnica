@@ -43,7 +43,6 @@ interface DashboardViewProps {
   onAbrirDespesas: () => void;
   onAbrirRelatorios?: () => void;
   onAbrirGraficosBI?: () => void;
-  onExportarBackup: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -271,55 +270,66 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <ArrowRight size={12} />
             </button>
           </div>
-          <div className="divide-y divide-slate-200 max-h-72 overflow-y-auto">
+          <div className="divide-y divide-slate-200">
             {resumo.osAbertas.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500">
                 Nenhuma OS aberta no momento.
               </div>
             ) : (
-              resumo.osAbertas.slice(0, 6).map((os) => {
-                const meta = STATUS_OS_META[os.status];
-                const atrasada = isOsAtrasada(os, hoje);
-                return (
-                  <div
-                    key={os.id}
-                    onClick={() => onAbrirOs(os)}
-                    className="p-3 hover:bg-sky-50/50 cursor-pointer flex items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-extrabold text-slate-900 flex items-center gap-1.5 flex-wrap">
-                        <span>{formatarNumeroOs(os.numero)}</span>
-                        <span
-                          style={{
-                            background: meta.bg,
-                            color: meta.cor,
-                            border: `1px solid ${meta.borda}`,
-                          }}
-                          className="px-2 py-0.5 rounded-full text-[10px] font-extrabold"
-                        >
-                          {meta.labelCurto}
-                        </span>
-                        {atrasada && (
-                          <span className="px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-bold">
-                            ATRASADA
+              <>
+                {resumo.osAbertas.slice(0, 12).map((os) => {
+                  const meta = STATUS_OS_META[os.status];
+                  const atrasada = isOsAtrasada(os, hoje);
+                  return (
+                    <div
+                      key={os.id}
+                      onClick={() => onAbrirOs(os)}
+                      className="p-3.5 hover:bg-sky-50/50 cursor-pointer flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-extrabold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                          <span>{formatarNumeroOs(os.numero)}</span>
+                          <span
+                            style={{
+                              background: meta.bg,
+                              color: meta.cor,
+                              border: `1px solid ${meta.borda}`,
+                            }}
+                            className="px-2 py-0.5 rounded-full text-[10px] font-extrabold"
+                          >
+                            {meta.labelCurto}
                           </span>
+                          {atrasada && (
+                            <span className="px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-bold">
+                              ATRASADA
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-slate-700 font-semibold truncate mt-0.5">
+                          {os.clienteNome} • {os.aparelho.marca} {os.aparelho.modelo}
+                        </div>
+                        {os.status === 'aguardando_peca' && os.pecaEncomendada?.descricao && (
+                          <div className="text-[11px] text-orange-700 font-bold truncate">
+                            📦 {os.pecaEncomendada.descricao}
+                          </div>
                         )}
                       </div>
-                      <div className="text-slate-700 font-semibold truncate mt-0.5">
-                        {os.clienteNome} • {os.aparelho.marca} {os.aparelho.modelo}
-                      </div>
-                      {os.status === 'aguardando_peca' && os.pecaEncomendada?.descricao && (
-                        <div className="text-[11px] text-orange-700 font-bold truncate">
-                          📦 {os.pecaEncomendada.descricao}
-                        </div>
-                      )}
+                      <span className="font-black text-slate-900 shrink-0">
+                        {formatarMoeda(os.valorTotal)}
+                      </span>
                     </div>
-                    <span className="font-black text-slate-900 shrink-0">
-                      {formatarMoeda(os.valorTotal)}
-                    </span>
-                  </div>
-                );
-              })
+                  );
+                })}
+                {resumo.osAbertas.length > 12 && (
+                  <button
+                    type="button"
+                    onClick={() => onIrParaAba('os')}
+                    className="w-full py-2.5 px-4 bg-slate-50 hover:bg-sky-50 text-xs font-extrabold text-sky-700 text-center cursor-pointer transition-colors"
+                  >
+                    Ver todas as {resumo.osAbertas.length} OS abertas →
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -342,35 +352,46 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </button>
             )}
           </div>
-          <div className="divide-y divide-slate-200 max-h-72 overflow-y-auto">
+          <div className="divide-y divide-slate-200">
             {resumo.pecasCriticas.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500">
                 Tudo certo! Nenhuma peça abaixo do estoque mínimo.
               </div>
             ) : (
-              resumo.pecasCriticas.map((it) => (
-                <div
-                  key={it.id}
-                  onClick={() => onIrParaAba('estoque')}
-                  className="p-3 hover:bg-amber-50/50 cursor-pointer flex items-center justify-between gap-2 text-xs"
-                >
-                  <div className="min-w-0">
-                    <div className="font-bold text-slate-900 truncate">{it.nome}</div>
-                    <div className="text-[11px] text-slate-500">
-                      {it.codigo} {it.modeloCompativel ? `• ${it.modeloCompativel}` : ''}
-                    </div>
-                  </div>
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[11px] font-black shrink-0 ${
-                      it.quantidade <= 0
-                        ? 'bg-red-100 text-red-700'
-                        : 'bg-amber-100 text-amber-800'
-                    }`}
+              <>
+                {resumo.pecasCriticas.slice(0, 12).map((it) => (
+                  <div
+                    key={it.id}
+                    onClick={() => onIrParaAba('estoque')}
+                    className="p-3.5 hover:bg-amber-50/50 cursor-pointer flex items-center justify-between gap-2 text-xs"
                   >
-                    {it.quantidade} un (Mín: {it.estoqueMinimo})
-                  </span>
-                </div>
-              ))
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900 truncate">{it.nome}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {it.codigo} {it.modeloCompativel ? `• ${it.modeloCompativel}` : ''}
+                      </div>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-black shrink-0 ${
+                        it.quantidade <= 0
+                          ? 'bg-red-100 text-red-700'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {it.quantidade} un (Mín: {it.estoqueMinimo})
+                    </span>
+                  </div>
+                ))}
+                {resumo.pecasCriticas.length > 12 && (
+                  <button
+                    type="button"
+                    onClick={() => onIrParaAba('estoque')}
+                    className="w-full py-2.5 px-4 bg-slate-50 hover:bg-amber-50 text-xs font-extrabold text-amber-800 text-center cursor-pointer transition-colors"
+                  >
+                    Ver todas as {resumo.pecasCriticas.length} peças críticas →
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>

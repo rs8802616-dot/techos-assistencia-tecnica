@@ -24,6 +24,9 @@ const PBKDF2_KEYLEN = 32;
 const PBKDF2_DIGEST = 'sha256';
 const RATE_LIMIT_JANELA_MS = 60 * 1000;
 const RATE_LIMIT_MAX_REQS = 25;
+const RATE_LIMIT_STATUS_MAX = 90;
+const MAX_AUDITORIA_EVENTOS = 150;
+const HORAS_SESSAO_ATIVA_LISTA = 12;
 
 const SENHAS_FRACAS_BLOQUEADAS = new Set([
   '12345678',
@@ -45,6 +48,7 @@ const SENHAS_FRACAS_BLOQUEADAS = new Set([
 
 const memLockout = new Map();
 const memRateLimit = new Map();
+const memRateLimitStatus = new Map();
 let cachedOAuthToken = { token: '', exp: 0, clientEmail: '' };
 
 export function obterDatabaseId() {
@@ -306,21 +310,250 @@ function extrairIpCliente(req) {
   return fwd || String(req?.socket?.remoteAddress || 'desconhecido');
 }
 
-function verificarRateLimitIp(ip) {
+function mascararIp(ip) {
+  const bruto = String(ip || '').trim();
+  if (!bruto || bruto === 'desconhecido') return 'oculto';
+  if (bruto.includes('.')) {
+    const partes = bruto.split('.');
+    if (partes.length === 4) {
+      return `${partes[0]}.${partes[1]}.${partes[2]}.xxx`;
+    }
+  }
+  if (bruto.includes(':')) {
+    const segs = bruto.split(':').filter(Boolean);
+    if (segs.length >= 2) {
+      return `${segs.slice(0, 3).join(':')}::xxx`;
+    }
+  }
+  return 'oculto';
+}
+
+function formatarDataHoraBr(ts = Date.now()) {
+  try {
+    return new Intl.DateTimeFormat('pt-BR', {
+      timeZone: 'America/Sao_Paulo',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).format(new Date(ts));
+  } catch {
+    return new Date(ts).toISOString();
+  }
+}
+
+function verificarRateLimitBucket(ip, mapa, limiteMax) {
   const agora = Date.now();
-  const atual = memRateLimit.get(ip);
+  const atual = mapa.get(ip);
   if (!atual || agora > atual.resetEm) {
-    memRateLimit.set(ip, { contagem: 1, resetEm: agora + RATE_LIMIT_JANELA_MS });
+    mapa.set(ip, { contagem: 1, resetEm: agora + RATE_LIMIT_JANELA_MS });
     return { permitido: true };
   }
   atual.contagem += 1;
-  if (atual.contagem > RATE_LIMIT_MAX_REQS) {
+  if (atual.contagem > limiteMax) {
     return {
       permitido: false,
       retryAfter: Math.max(1, Math.ceil((atual.resetEm - agora) / 1000)),
     };
   }
+  if (mapa.size > 500) {
+    for (const [k, v] of mapa.entries()) {
+      if (agora > v.resetEm) mapa.delete(k);
+    }
+  }
   return { permitido: true };
+}
+
+function verificarRateLimitIp(ip) {
+  return verificarRateLimitBucket(ip, memRateLimit, RATE_LIMIT_MAX_REQS);
+}
+
+function verificarRateLimitStatusIp(ip) {
+  return verificarRateLimitBucket(ip, memRateLimitStatus, RATE_LIMIT_STATUS_MAX);
+}
+
+function isOrigemPermitida(req) {
+  const origin = req?.headers?.origin;
+  if (!origin) return true;
+  const host = req?.headers?.host;
+  try {
+    const parsedOrigin = new URL(origin);
+    const sameHost = host && parsedOrigin.host.toLowerCase() === String(host).toLowerCase();
+    const isLocalhost =
+      parsedOrigin.hostname === 'localhost' || parsedOrigin.hostname === '127.0.0.1';
+    const isVercelPreview = parsedOrigin.hostname.endsWith('.vercel.app');
+    return Boolean(sameHost || isLocalhost || isVercelPreview);
+  } catch {
+    return false;
+  }
+}
+
+function isSessaoAdmin(sessao) {
+  return Boolean(
+    sessao && ['master', 'dono', 'admin', 'admin_loja'].includes(String(sessao.role || '').toLowerCase())
+  );
+}
+
+function sanitizarTextoCurto(valor, maxLen = 140) {
+  return String(valor || '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function docIdSessao(lojaId, operadorId) {
+  return `sessao_${sanitizarChaveLockout(lojaId)}__${sanitizarChaveLockout(operadorId || 'op')}`;
+}
+
+function docIdIndiceSessoes(lojaId) {
+  return `sessoes_idx_${sanitizarChaveLockout(lojaId)}`;
+}
+
+function docIdAuditoria(lojaId) {
+  return `auditoria_${sanitizarChaveLockout(lojaId)}`;
+}
+
+async function registrarAuditoriaSeguranca(sa, accessToken, lojaId, evento) {
+  try {
+    const lojaLimpa = sanitizarChaveLockout(lojaId);
+    const idDoc = docIdAuditoria(lojaLimpa);
+    const atual = await lerDocFirestore(sa, accessToken, 'config_sistema', idDoc).catch(() => null);
+    const listaAtual = Array.isArray(atual?.eventos) ? atual.eventos : [];
+    const ts = Date.now();
+    const novoEvento = {
+      id: `aud_${ts.toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      timestamp: ts,
+      dataHora: formatarDataHoraBr(ts),
+      usuario: sanitizarTextoCurto(evento.usuario || 'sistema', 60),
+      nome: sanitizarTextoCurto(evento.nome || '', 80),
+      role: sanitizarTextoCurto(evento.role || '', 30),
+      acao: sanitizarTextoCurto(evento.acao || 'EVENTO', 40),
+      sucesso: evento.sucesso !== false,
+      motivo: sanitizarTextoCurto(evento.motivo || '', 180),
+      dispositivoInfo: sanitizarTextoCurto(evento.dispositivoInfo || '', 90),
+      ipMascarado: sanitizarTextoCurto(evento.ipMascarado || 'oculto', 40),
+    };
+    const eventos = [novoEvento, ...listaAtual].slice(0, MAX_AUDITORIA_EVENTOS);
+    await gravarDocFirestore(sa, accessToken, 'config_sistema', idDoc, {
+      lojaId: lojaLimpa,
+      atualizadoEm: ts,
+      eventos,
+    });
+  } catch {
+    // auditoria nunca bloqueia autenticacao
+  }
+}
+
+async function registrarSessaoAtivaServidor(
+  sa,
+  accessToken,
+  lojaId,
+  sessaoPayload,
+  dispositivoInfo,
+  ip
+) {
+  try {
+    const lojaLimpa = sanitizarChaveLockout(lojaId);
+    const operadorId = sanitizarTextoCurto(sessaoPayload.operadorId || 'membro_dono', 60);
+    const ts = Date.now();
+    const dataLogin = formatarDataHoraBr(ts);
+    const registroSessao = {
+      sessaoId: String(sessaoPayload.sessaoId || ''),
+      lojaId: lojaLimpa,
+      operadorId,
+      usuario: sanitizarTextoCurto(sessaoPayload.usuario || '', 60),
+      nome: sanitizarTextoCurto(sessaoPayload.nome || '', 80),
+      role: sanitizarTextoCurto(sessaoPayload.role || 'tecnico', 30),
+      dispositivoInfo: sanitizarTextoCurto(dispositivoInfo || 'Navegador Web', 90),
+      ipMascarado: mascararIp(ip),
+      dataLogin,
+      ultimaAtividade: dataLogin,
+      timestampLogin: ts,
+      revogada: false,
+      motivoInvalidacao: '',
+    };
+
+    const idIdx = docIdIndiceSessoes(lojaLimpa);
+    const idxAtual = await lerDocFirestore(sa, accessToken, 'config_sistema', idIdx).catch(() => null);
+    const operadoresAtuais = Array.isArray(idxAtual?.operadores)
+      ? idxAtual.operadores.filter((x) => typeof x === 'string' && x.trim().length > 0)
+      : [];
+    const operadoresUnicos = Array.from(new Set([...operadoresAtuais, operadorId])).slice(-40);
+
+    await Promise.all([
+      gravarDocFirestore(
+        sa,
+        accessToken,
+        'config_sistema',
+        docIdSessao(lojaLimpa, operadorId),
+        registroSessao
+      ),
+      gravarDocFirestore(sa, accessToken, 'config_sistema', idIdx, {
+        lojaId: lojaLimpa,
+        atualizadoEm: ts,
+        operadores: operadoresUnicos,
+      }),
+    ]);
+  } catch {
+    // falha silenciosa para nao derrubar login se escrita auxiliar falhar
+  }
+}
+
+async function revogarSessaoServidor(sa, accessToken, lojaId, operadorId, motivo) {
+  try {
+    const lojaLimpa = sanitizarChaveLockout(lojaId);
+    const opLimpo = sanitizarTextoCurto(operadorId || 'membro_loja', 60);
+    const idDoc = docIdSessao(lojaLimpa, opLimpo);
+    const atual = await lerDocFirestore(sa, accessToken, 'config_sistema', idDoc).catch(() => null);
+    await gravarDocFirestore(sa, accessToken, 'config_sistema', idDoc, {
+      ...(atual || {}),
+      lojaId: lojaLimpa,
+      operadorId: opLimpo,
+      revogada: true,
+      motivoInvalidacao: sanitizarTextoCurto(
+        motivo || 'Sua sessão foi encerrada por segurança. Faça login novamente.',
+        200
+      ),
+      revogadaEm: Date.now(),
+    });
+  } catch {
+    // ignora
+  }
+}
+
+async function validarSessaoServidor(sa, accessToken, sessao) {
+  if (!sessao || !sessao.sessaoId) {
+    return { valida: true };
+  }
+  try {
+    const idDoc = docIdSessao(sessao.lojaId || 'loja-matriz', sessao.operadorId || 'membro_dono');
+    const doc = await lerDocFirestore(sa, accessToken, 'config_sistema', idDoc);
+    if (!doc) {
+      return { valida: true };
+    }
+    if (doc.revogada === true) {
+      return {
+        valida: false,
+        motivo:
+          doc.motivoInvalidacao ||
+          'Sua sessão foi encerrada por segurança. Faça login novamente.',
+      };
+    }
+    if (doc.sessaoId && String(doc.sessaoId) !== String(sessao.sessaoId)) {
+      return {
+        valida: false,
+        motivo: `Esta conta foi acessada em outro dispositivo (${
+          doc.dispositivoInfo || 'Outro aparelho'
+        }). Para sua segurança, esta sessão foi encerrada.`,
+      };
+    }
+    return { valida: true };
+  } catch {
+    return { valida: true };
+  }
 }
 
 function montarIdCredencial(lojaId, usuario) {
@@ -445,6 +678,21 @@ async function lerBodyJson(req) {
   return {};
 }
 
+function resumirSessaoPublica(sessao) {
+  if (!sessao) return null;
+  return {
+    uid: sessao.uid,
+    role: sessao.role,
+    lojaId: sessao.lojaId,
+    lojaNome: sessao.lojaNome,
+    nome: sessao.nome,
+    usuario: sessao.usuario,
+    operadorId: sessao.operadorId,
+    sessaoId: sessao.sessaoId || undefined,
+    permissoes: sessao.permissoes || null,
+  };
+}
+
 export default async function handler(req, res) {
   aplicarCorsSeguro(req, res);
   if (req.method === 'OPTIONS') {
@@ -453,15 +701,53 @@ export default async function handler(req, res) {
   if (req.method !== 'GET' && req.method !== 'POST') {
     return res.status(405).json({ ok: false, error: 'Método não permitido.' });
   }
+  if (req.method === 'POST' && !isOrigemPermitida(req)) {
+    return res.status(403).json({ ok: false, error: 'Origem da requisição não autorizada.' });
+  }
 
   const body = req.method === 'POST' ? await lerBodyJson(req) : {};
   const acao = String(req.query?.acao || body?.acao || '').trim();
   const lojaId = sanitizarChaveLockout(body?.lojaId || req.query?.lojaId || 'loja-matriz');
+  const dispositivoInfo = sanitizarTextoCurto(body?.dispositivoInfo || '', 90);
+  const ip = extrairIpCliente(req);
+  const ipMascarado = mascararIp(ip);
 
   const sa = extrairServiceAccountOpcional();
   const dbId = obterDatabaseId();
 
   if (acao === 'logout') {
+    if (sa) {
+      try {
+        const segredoSessao = obterSegredoSessao(sa);
+        const sessao = lerSessaoCookie(req, segredoSessao);
+        if (sessao) {
+          const accessToken = await obterAccessTokenAdmin(sa);
+          const idDoc = docIdSessao(sessao.lojaId || lojaId, sessao.operadorId || 'membro_dono');
+          const atual = await lerDocFirestore(sa, accessToken, 'config_sistema', idDoc).catch(() => null);
+          if (!sessao.sessaoId || !atual?.sessaoId || atual.sessaoId === sessao.sessaoId) {
+            await revogarSessaoServidor(
+              sa,
+              accessToken,
+              sessao.lojaId || lojaId,
+              sessao.operadorId || 'membro_dono',
+              'Sessão encerrada pelo usuário.'
+            );
+          }
+          await registrarAuditoriaSeguranca(sa, accessToken, sessao.lojaId || lojaId, {
+            usuario: sessao.usuario,
+            nome: sessao.nome,
+            role: sessao.role,
+            acao: 'LOGOUT',
+            sucesso: true,
+            motivo: sanitizarTextoCurto(body?.motivo || 'Logout voluntário', 120),
+            dispositivoInfo: dispositivoInfo || atual?.dispositivoInfo || '',
+            ipMascarado,
+          });
+        }
+      } catch {
+        // logout sempre prossegue e limpa cookie
+      }
+    }
     res.setHeader('Set-Cookie', montarHeaderSetCookieSessao('', req, 0));
     return res.status(200).json({ ok: true, autenticado: false, databaseId: dbId });
   }
@@ -474,6 +760,7 @@ export default async function handler(req, res) {
         autenticado: false,
         precisaSetup: false,
         temLoginLoja: false,
+        lojaSenhaRevogada: false,
         databaseId: dbId,
       });
     }
@@ -486,54 +773,10 @@ export default async function handler(req, res) {
   }
 
   const segredoSessao = obterSegredoSessao(sa);
-  const ip = extrairIpCliente(req);
-
-  if (acao === 'status_auth') {
-    const sessao = lerSessaoCookie(req, segredoSessao);
-    let precisaSetup = false;
-    let bootstrapDoc = null;
-    try {
-      const accessToken = await obterAccessTokenAdmin(sa);
-      bootstrapDoc = await lerDocFirestore(
-        sa,
-        accessToken,
-        'config_sistema',
-        `bootstrap_${lojaId}`
-      );
-      precisaSetup = !bootstrapDoc?.adminInicializado;
-    } catch {
-      precisaSetup = false;
-    }
-
-    const ehAdminSessao = Boolean(
-      sessao && ['master', 'dono', 'admin', 'admin_loja'].includes(String(sessao.role || '').toLowerCase())
-    );
-
-    return res.status(200).json({
-      ok: true,
-      servidorConfigurado: true,
-      autenticado: Boolean(sessao),
-      precisaSetup,
-      temLoginLoja: Boolean(bootstrapDoc?.lojaUsuario),
-      adminUsuario: ehAdminSessao ? bootstrapDoc?.adminUsuario || null : null,
-      lojaUsuario: ehAdminSessao ? bootstrapDoc?.lojaUsuario || null : null,
-      databaseId: dbId,
-      sessao: sessao
-        ? {
-            uid: sessao.uid,
-            role: sessao.role,
-            lojaId: sessao.lojaId,
-            lojaNome: sessao.lojaNome,
-            nome: sessao.nome,
-            usuario: sessao.usuario,
-            operadorId: sessao.operadorId,
-            permissoes: sessao.permissoes || null,
-          }
-        : null,
-    });
-  }
-
-  const rl = verificarRateLimitIp(ip);
+  const acoesLeituraStatus = new Set(['status_auth', 'verificar_sessao', 'checar_status_lockout']);
+  const rl = acoesLeituraStatus.has(acao)
+    ? verificarRateLimitStatusIp(ip)
+    : verificarRateLimitIp(ip);
   if (!rl.permitido) {
     return res.status(429).json({
       ok: false,
@@ -542,12 +785,143 @@ export default async function handler(req, res) {
     });
   }
 
+  if (acao === 'status_auth') {
+    const sessao = lerSessaoCookie(req, segredoSessao);
+    let precisaSetup = false;
+    let bootstrapDoc = null;
+    let sessaoValida = Boolean(sessao);
+    let sessaoEncerrada = false;
+    let motivoEncerramento = '';
+
+    try {
+      const accessToken = await obterAccessTokenAdmin(sa);
+      const [boot, checkSessao] = await Promise.all([
+        lerDocFirestore(sa, accessToken, 'config_sistema', `bootstrap_${lojaId}`),
+        sessao ? validarSessaoServidor(sa, accessToken, sessao) : Promise.resolve({ valida: true }),
+      ]);
+      bootstrapDoc = boot;
+      precisaSetup = !bootstrapDoc?.adminInicializado;
+      if (sessao && !checkSessao.valida) {
+        sessaoValida = false;
+        sessaoEncerrada = true;
+        motivoEncerramento = checkSessao.motivo || 'Sessão encerrada por segurança.';
+        res.setHeader('Set-Cookie', montarHeaderSetCookieSessao('', req, 0));
+      }
+    } catch {
+      precisaSetup = false;
+    }
+
+    const ehAdminSessao = Boolean(sessaoValida && isSessaoAdmin(sessao));
+    const lojaSenhaRevogada = Boolean(bootstrapDoc?.lojaSenhaRevogada);
+
+    return res.status(200).json({
+      ok: true,
+      servidorConfigurado: true,
+      autenticado: sessaoValida,
+      sessaoEncerrada,
+      motivoEncerramento: sessaoEncerrada ? motivoEncerramento : undefined,
+      precisaSetup,
+      temLoginLoja: Boolean(bootstrapDoc?.lojaUsuario),
+      lojaSenhaRevogada,
+      lojaUsuarioRevogado: lojaSenhaRevogada ? bootstrapDoc?.lojaUsuario || null : null,
+      adminUsuario: ehAdminSessao ? bootstrapDoc?.adminUsuario || null : null,
+      lojaUsuario: ehAdminSessao ? bootstrapDoc?.lojaUsuario || null : null,
+      databaseId: dbId,
+      sessao: sessaoValida ? resumirSessaoPublica(sessao) : null,
+    });
+  }
+
   const accessToken = await obterAccessTokenAdmin(sa);
+
+  if (acao === 'verificar_sessao') {
+    const sessao = lerSessaoCookie(req, segredoSessao);
+    if (!sessao) {
+      return res.status(200).json({
+        ok: true,
+        autenticado: false,
+        sessaoEncerrada: true,
+        motivoEncerramento: 'Sua sessão expirou. Faça login novamente.',
+        sessao: null,
+      });
+    }
+    const check = await validarSessaoServidor(sa, accessToken, sessao);
+    if (!check.valida) {
+      res.setHeader('Set-Cookie', montarHeaderSetCookieSessao('', req, 0));
+      return res.status(200).json({
+        ok: true,
+        autenticado: false,
+        sessaoEncerrada: true,
+        motivoEncerramento: check.motivo,
+        sessao: null,
+      });
+    }
+    return res.status(200).json({
+      ok: true,
+      autenticado: true,
+      sessaoEncerrada: false,
+      sessao: resumirSessaoPublica(sessao),
+    });
+  }
+
+  if (acao === 'checar_status_lockout') {
+    const usuarioReq = normalizarIdentificador(body?.usuario || req.query?.usuario || '');
+    const chavesParaChecar = [];
+    if (usuarioReq) {
+      chavesParaChecar.push(montarChaveLockout(lojaId, usuarioReq));
+    } else {
+      const boot = await lerDocFirestore(
+        sa,
+        accessToken,
+        'config_sistema',
+        `bootstrap_${lojaId}`
+      ).catch(() => null);
+      if (boot?.lojaUsuario) {
+        chavesParaChecar.push(montarChaveLockout(lojaId, normalizarIdentificador(boot.lojaUsuario)));
+      }
+      if (boot?.adminUsuario) {
+        chavesParaChecar.push(montarChaveLockout(lojaId, normalizarIdentificador(boot.adminUsuario)));
+      }
+    }
+
+    if (chavesParaChecar.length === 0) {
+      return res.status(200).json({
+        ok: true,
+        bloqueado: false,
+        segundosRestantes: 0,
+        tentativas: 0,
+        revogadoEm: 0,
+      });
+    }
+
+    const estados = await Promise.all(
+      chavesParaChecar.map((chave) => consultarEstadoLockout(sa, accessToken, lojaId, chave))
+    );
+    const maior = estados.reduce(
+      (acc, cur) => (cur.segundosRestantes > acc.segundosRestantes ? cur : acc),
+      estados[0]
+    );
+    return res.status(200).json({
+      ok: true,
+      bloqueado: maior.segundosRestantes > 0,
+      segundosRestantes: maior.segundosRestantes,
+      tentativas: maior.tentativas,
+      revogadoEm: maior.revogadoEm || 0,
+    });
+  }
 
   if (acao === 'renovar_token') {
     const sessao = lerSessaoCookie(req, segredoSessao);
     if (!sessao) {
       return res.status(401).json({ ok: false, error: 'Sessão expirada ou ausente.' });
+    }
+    const check = await validarSessaoServidor(sa, accessToken, sessao);
+    if (!check.valida) {
+      res.setHeader('Set-Cookie', montarHeaderSetCookieSessao('', req, 0));
+      return res.status(401).json({
+        ok: false,
+        sessaoEncerrada: true,
+        error: check.motivo || 'Sessão encerrada por segurança.',
+      });
     }
     const customToken = criarFirebaseCustomToken(sa, sessao.uid, {
       role: sessao.role,
@@ -560,16 +934,7 @@ export default async function handler(req, res) {
       ok: true,
       customToken,
       databaseId: dbId,
-      sessao: {
-        uid: sessao.uid,
-        role: sessao.role,
-        lojaId: sessao.lojaId,
-        lojaNome: sessao.lojaNome,
-        nome: sessao.nome,
-        usuario: sessao.usuario,
-        operadorId: sessao.operadorId,
-        permissoes: sessao.permissoes || null,
-      },
+      sessao: resumirSessaoPublica(sessao),
     });
   }
 
@@ -638,6 +1003,7 @@ export default async function handler(req, res) {
         cargo: 'Dono / Administrador',
         role: 'dono',
         ativo: true,
+        senhaRevogada: false,
         senhaHash,
         criadoEm: agoraIso,
         atualizadoEm: agoraIso,
@@ -653,6 +1019,7 @@ export default async function handler(req, res) {
         adminInicializado: true,
         adminUsuario: usuario,
         lojaUsuario: configurarLoja ? lojaUsuario : '',
+        lojaSenhaRevogada: false,
         inicializadoEm: agoraIso,
       }),
     ];
@@ -674,6 +1041,7 @@ export default async function handler(req, res) {
             cargo: 'Loja / Funcionário',
             role: 'loja',
             ativo: true,
+            senhaRevogada: false,
             senhaHash: criarHashSenhaPbkdf2(lojaSenha),
             criadoEm: agoraIso,
             atualizadoEm: agoraIso,
@@ -684,10 +1052,27 @@ export default async function handler(req, res) {
 
     await Promise.all(gravacoes);
 
+    const sessaoId = crypto.randomBytes(16).toString('hex');
     const claims = { role: 'dono', lojaId, usuario, nome, operadorId };
-    const sessaoPayload = { ...claims, uid, lojaNome };
+    const sessaoPayload = { ...claims, uid, lojaNome, sessaoId };
     const tokenCookie = assinarTokenSessao(sessaoPayload, segredoSessao);
     const customToken = criarFirebaseCustomToken(sa, uid, claims);
+
+    await Promise.all([
+      registrarSessaoAtivaServidor(sa, accessToken, lojaId, sessaoPayload, dispositivoInfo, ip),
+      registrarAuditoriaSeguranca(sa, accessToken, lojaId, {
+        usuario,
+        nome,
+        role: 'dono',
+        acao: 'SETUP_INICIAL',
+        sucesso: true,
+        motivo: configurarLoja
+          ? `Admin "${usuario}" e Login da Loja "${lojaUsuario}" criados`
+          : `Admin "${usuario}" criado no servidor`,
+        dispositivoInfo,
+        ipMascarado,
+      }),
+    ]);
 
     res.setHeader('Set-Cookie', montarHeaderSetCookieSessao(tokenCookie, req, DURACAO_SESSAO_SEGUNDOS));
     return res.status(200).json({
@@ -708,13 +1093,22 @@ export default async function handler(req, res) {
     const lockoutKey = montarChaveLockout(lojaId, usuario);
     const estadoLock = await consultarEstadoLockout(sa, accessToken, lojaId, lockoutKey);
     if (estadoLock.segundosRestantes > 0) {
+      await registrarAuditoriaSeguranca(sa, accessToken, lojaId, {
+        usuario,
+        acao: 'LOGIN_BLOQUEADO',
+        sucesso: false,
+        motivo: `Tentativa durante lockout (${Math.ceil(estadoLock.segundosRestantes / 60)} min restantes)`,
+        dispositivoInfo,
+        ipMascarado,
+      });
       return res.status(429).json({
         ok: false,
         bloqueado: true,
         segundosRestantes: estadoLock.segundosRestantes,
+        tentativas: estadoLock.tentativas || MAX_TENTATIVAS_LOCKOUT,
         error: `Conta temporariamente bloqueada após ${MAX_TENTATIVAS_LOCKOUT} tentativas incorretas. Aguarde ${Math.ceil(
           estadoLock.segundosRestantes / 60
-        )} min.`,
+        )} min ou peça ao Admin para liberar.`,
       });
     }
 
@@ -725,23 +1119,50 @@ export default async function handler(req, res) {
       montarIdCredencial(lojaId, usuario)
     );
 
+    if (cred && cred.ativo !== false && cred.senhaRevogada === true) {
+      return res.status(409).json({
+        ok: false,
+        senhaRevogada: true,
+        usuarioRevogado: String(cred.usuario || usuario),
+        error:
+          'A senha da loja foi revogada pelo Administrador. Cadastre uma nova senha para continuar.',
+      });
+    }
+
     if (!cred || cred.ativo === false || !verificarHashSenhaPbkdf2(senha, cred.senhaHash)) {
       const falha = await registrarFalhaLockout(sa, accessToken, lockoutKey, estadoLock);
       const restantes = Math.max(0, MAX_TENTATIVAS_LOCKOUT - falha.tentativas);
-      return res.status(falha.segundosRestantes > 0 ? 429 : 401).json({
+      const bloqueouAgora = falha.segundosRestantes > 0;
+      await registrarAuditoriaSeguranca(sa, accessToken, lojaId, {
+        usuario,
+        role: cred?.role || '',
+        acao: bloqueouAgora ? 'CONTA_BLOQUEADA' : 'LOGIN_FALHA',
+        sucesso: false,
+        motivo: !cred
+          ? 'Usuário inexistente'
+          : cred.ativo === false
+            ? 'Conta desativada'
+            : bloqueouAgora
+              ? `Senha incorreta (${falha.tentativas}/${MAX_TENTATIVAS_LOCKOUT}) — Bloqueado 15 min`
+              : `Senha incorreta (tentativa ${falha.tentativas}/${MAX_TENTATIVAS_LOCKOUT})`,
+        dispositivoInfo,
+        ipMascarado,
+      });
+      return res.status(bloqueouAgora ? 429 : 401).json({
         ok: false,
-        bloqueado: falha.segundosRestantes > 0,
+        bloqueado: bloqueouAgora,
         segundosRestantes: falha.segundosRestantes,
+        tentativas: falha.tentativas,
         tentativasRestantes: restantes,
-        error:
-          falha.segundosRestantes > 0
-            ? 'Muitas tentativas incorretas. Acesso bloqueado por 15 minutos.'
-            : `Usuário ou senha incorretos (${restantes} tentativa(s) restante(s)).`,
+        error: bloqueouAgora
+          ? 'Muitas tentativas incorretas. Acesso bloqueado por 15 minutos.'
+          : `Usuário ou senha incorretos (${restantes} tentativa(s) restante(s)).`,
       });
     }
 
     await limparLockout(sa, accessToken, lockoutKey);
 
+    const sessaoId = crypto.randomBytes(16).toString('hex');
     const claims = {
       role: String(cred.role || 'tecnico'),
       lojaId: String(cred.lojaId || lojaId),
@@ -753,10 +1174,32 @@ export default async function handler(req, res) {
       ...claims,
       uid: String(cred.uid || `uid_${lojaId}_${claims.operadorId}`),
       lojaNome: String(cred.lojaNome || 'Minha Assistência Técnica'),
+      sessaoId,
     };
 
     const tokenCookie = assinarTokenSessao(sessaoPayload, segredoSessao);
     const customToken = criarFirebaseCustomToken(sa, sessaoPayload.uid, claims);
+
+    await Promise.all([
+      registrarSessaoAtivaServidor(
+        sa,
+        accessToken,
+        claims.lojaId,
+        sessaoPayload,
+        dispositivoInfo,
+        ip
+      ),
+      registrarAuditoriaSeguranca(sa, accessToken, claims.lojaId, {
+        usuario: claims.usuario,
+        nome: claims.nome,
+        role: claims.role,
+        acao: 'LOGIN_SUCESSO',
+        sucesso: true,
+        motivo: `Login realizado com sucesso (${claims.role})`,
+        dispositivoInfo,
+        ipMascarado,
+      }),
+    ]);
 
     res.setHeader('Set-Cookie', montarHeaderSetCookieSessao(tokenCookie, req, DURACAO_SESSAO_SEGUNDOS));
     return res.status(200).json({
@@ -767,9 +1210,334 @@ export default async function handler(req, res) {
     });
   }
 
+  if (acao === 'redefinir_senha_revogada') {
+    const usuarioBody = normalizarIdentificador(body?.usuario || '');
+    const novaSenha = String(body?.novaSenha || '');
+    const bootstrapDocId = `bootstrap_${lojaId}`;
+    const bootstrapDoc = await lerDocFirestore(sa, accessToken, 'config_sistema', bootstrapDocId);
+
+    if (!bootstrapDoc?.lojaSenhaRevogada || !bootstrapDoc?.lojaUsuario) {
+      return res.status(403).json({
+        ok: false,
+        error: 'A redefinição de senha da loja não está liberada pelo Administrador.',
+      });
+    }
+
+    const lojaUsuarioOficial = normalizarIdentificador(bootstrapDoc.lojaUsuario);
+    const usuarioAlvo = usuarioBody || lojaUsuarioOficial;
+    if (!usuarioAlvo || usuarioAlvo !== lojaUsuarioOficial) {
+      return res.status(403).json({
+        ok: false,
+        error: 'A redefinição rápida só se aplica ao usuário oficial da Loja.',
+      });
+    }
+
+    const pol = validarPoliticaSenhaServidor(novaSenha, usuarioAlvo);
+    if (!pol.valido) {
+      return res.status(400).json({ ok: false, error: pol.erro });
+    }
+
+    const credId = montarIdCredencial(lojaId, usuarioAlvo);
+    const credAtual = await lerDocFirestore(sa, accessToken, 'credenciais_acesso', credId);
+    if (!credAtual || credAtual.senhaRevogada !== true) {
+      return res.status(403).json({
+        ok: false,
+        error: 'Esta conta não está marcada com senha revogada.',
+      });
+    }
+
+    const agoraIso = new Date().toISOString();
+    const novoHash = criarHashSenhaPbkdf2(novaSenha);
+    const sessaoId = crypto.randomBytes(16).toString('hex');
+
+    await Promise.all([
+      gravarDocFirestore(sa, accessToken, 'credenciais_acesso', credId, {
+        ...credAtual,
+        senhaHash: novoHash,
+        senhaRevogada: false,
+        ativo: true,
+        atualizadoEm: agoraIso,
+      }),
+      gravarDocFirestore(sa, accessToken, 'config_sistema', bootstrapDocId, {
+        ...bootstrapDoc,
+        lojaSenhaRevogada: false,
+        atualizadoEm: agoraIso,
+      }),
+      limparLockout(sa, accessToken, montarChaveLockout(lojaId, usuarioAlvo)),
+    ]);
+
+    const claims = {
+      role: String(credAtual.role || 'loja'),
+      lojaId: String(credAtual.lojaId || lojaId),
+      usuario: usuarioAlvo,
+      nome: String(credAtual.nome || 'Loja / Funcionário'),
+      operadorId: String(credAtual.operadorId || 'membro_loja'),
+    };
+    const sessaoPayload = {
+      ...claims,
+      uid: String(credAtual.uid || `uid_${lojaId}_membro_loja`),
+      lojaNome: String(credAtual.lojaNome || 'Minha Assistência Técnica'),
+      sessaoId,
+    };
+
+    const tokenCookie = assinarTokenSessao(sessaoPayload, segredoSessao);
+    const customToken = criarFirebaseCustomToken(sa, sessaoPayload.uid, claims);
+
+    await Promise.all([
+      registrarSessaoAtivaServidor(sa, accessToken, lojaId, sessaoPayload, dispositivoInfo, ip),
+      registrarAuditoriaSeguranca(sa, accessToken, lojaId, {
+        usuario: usuarioAlvo,
+        nome: claims.nome,
+        role: claims.role,
+        acao: 'SENHA_REDEFINIDA',
+        sucesso: true,
+        motivo: 'Nova senha da Loja cadastrada após revogação pelo Administrador',
+        dispositivoInfo,
+        ipMascarado,
+      }),
+    ]);
+
+    res.setHeader('Set-Cookie', montarHeaderSetCookieSessao(tokenCookie, req, DURACAO_SESSAO_SEGUNDOS));
+    return res.status(200).json({
+      ok: true,
+      customToken,
+      databaseId: dbId,
+      sessao: sessaoPayload,
+    });
+  }
+
+  if (acao === 'revogar_lockout') {
+    const sessao = lerSessaoCookie(req, segredoSessao);
+    if (!isSessaoAdmin(sessao)) {
+      return res.status(403).json({
+        ok: false,
+        error: 'Apenas o Dono / Administrador autenticado pode desbloquear tentativas.',
+      });
+    }
+    const lojaAlvo = sanitizarChaveLockout(sessao.lojaId || lojaId);
+    const agora = Date.now();
+    const prefixoLoja = `${lojaAlvo}__`;
+    for (const k of [...memLockout.keys()]) {
+      if (k.startsWith(prefixoLoja)) {
+        memLockout.delete(k);
+      }
+    }
+
+    const bootstrapDoc = await lerDocFirestore(
+      sa,
+      accessToken,
+      'config_sistema',
+      `bootstrap_${lojaAlvo}`
+    ).catch(() => null);
+
+    const tarefas = [
+      gravarDocFirestore(sa, accessToken, 'controle_login', chaveRevogacaoLoja(lojaAlvo), {
+        revogadoEm: agora,
+        lojaId: lojaAlvo,
+        atualizadoEm: agora,
+      }),
+      registrarAuditoriaSeguranca(sa, accessToken, lojaAlvo, {
+        usuario: sessao.usuario,
+        nome: sessao.nome,
+        role: sessao.role,
+        acao: 'LOCKOUT_REVOGADO',
+        sucesso: true,
+        motivo: 'Bloqueio por tentativas incorretas (15 min) liberado pelo Admin',
+        dispositivoInfo,
+        ipMascarado,
+      }),
+    ];
+    if (bootstrapDoc?.lojaUsuario) {
+      tarefas.push(
+        limparLockout(sa, accessToken, montarChaveLockout(lojaAlvo, bootstrapDoc.lojaUsuario))
+      );
+    }
+    if (bootstrapDoc?.adminUsuario) {
+      tarefas.push(
+        limparLockout(sa, accessToken, montarChaveLockout(lojaAlvo, bootstrapDoc.adminUsuario))
+      );
+    }
+    await Promise.all(tarefas);
+
+    return res.status(200).json({
+      ok: true,
+      revogado: true,
+      revogadoEm: agora,
+    });
+  }
+
+  if (acao === 'revogar_senha_loja') {
+    const sessao = lerSessaoCookie(req, segredoSessao);
+    if (!isSessaoAdmin(sessao)) {
+      return res.status(403).json({
+        ok: false,
+        error: 'Apenas o Dono / Administrador autenticado pode revogar a senha da loja.',
+      });
+    }
+    const lojaAlvo = sanitizarChaveLockout(sessao.lojaId || lojaId);
+    const bootstrapDocId = `bootstrap_${lojaAlvo}`;
+    const bootstrapAtual = await lerDocFirestore(sa, accessToken, 'config_sistema', bootstrapDocId);
+
+    const lojaUsuario = normalizarIdentificador(bootstrapAtual?.lojaUsuario || '');
+    if (!lojaUsuario) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Configure primeiro um Usuário da Loja em Equipe & Acessos antes de revogar.',
+      });
+    }
+
+    const credId = montarIdCredencial(lojaAlvo, lojaUsuario);
+    const credAtual = await lerDocFirestore(sa, accessToken, 'credenciais_acesso', credId);
+    const agoraIso = new Date().toISOString();
+
+    await Promise.all([
+      gravarDocFirestore(sa, accessToken, 'credenciais_acesso', credId, {
+        ...(credAtual || {
+          uid: `uid_${lojaAlvo}_membro_loja`,
+          lojaId: lojaAlvo,
+          lojaNome: sessao.lojaNome || 'Minha Assistência Técnica',
+          operadorId: 'membro_loja',
+          nome: 'Loja / Funcionário',
+          usuario: lojaUsuario,
+          cargo: 'Loja / Funcionário',
+          role: 'loja',
+          ativo: true,
+        }),
+        senhaHash: '',
+        senhaRevogada: true,
+        atualizadoEm: agoraIso,
+      }),
+      gravarDocFirestore(sa, accessToken, 'config_sistema', bootstrapDocId, {
+        ...bootstrapAtual,
+        lojaSenhaRevogada: true,
+        atualizadoEm: agoraIso,
+      }),
+      revogarSessaoServidor(
+        sa,
+        accessToken,
+        lojaAlvo,
+        'membro_loja',
+        'A senha da loja foi revogada pelo Administrador. Cadastre uma nova senha no login.'
+      ),
+      gravarDocFirestore(sa, accessToken, 'controle_login', chaveRevogacaoLoja(lojaAlvo), {
+        revogadoEm: Date.now(),
+        lojaId: lojaAlvo,
+        atualizadoEm: Date.now(),
+      }),
+      registrarAuditoriaSeguranca(sa, accessToken, lojaAlvo, {
+        usuario: sessao.usuario,
+        nome: sessao.nome,
+        role: sessao.role,
+        acao: 'SENHA_LOJA_REVOGADA',
+        sucesso: true,
+        motivo: `Senha do acesso "${lojaUsuario}" revogada (redefinição obrigatória ativada)`,
+        dispositivoInfo,
+        ipMascarado,
+      }),
+    ]);
+
+    return res.status(200).json({
+      ok: true,
+      revogada: true,
+      lojaUsuario,
+    });
+  }
+
+  if (acao === 'encerrar_sessao_remota') {
+    const sessao = lerSessaoCookie(req, segredoSessao);
+    if (!isSessaoAdmin(sessao)) {
+      return res.status(403).json({
+        ok: false,
+        error: 'Apenas o Dono / Administrador pode desconectar sessões remotas.',
+      });
+    }
+    const lojaAlvo = sanitizarChaveLockout(sessao.lojaId || lojaId);
+    const operadorAlvo = sanitizarTextoCurto(body?.operadorId || '', 60);
+    if (!operadorAlvo) {
+      return res.status(400).json({ ok: false, error: 'Informe o operadorId da sessão.' });
+    }
+    const motivo = sanitizarTextoCurto(
+      body?.motivo || 'Sessão desconectada remotamente pelo Administrador.',
+      180
+    );
+    await Promise.all([
+      revogarSessaoServidor(sa, accessToken, lojaAlvo, operadorAlvo, motivo),
+      registrarAuditoriaSeguranca(sa, accessToken, lojaAlvo, {
+        usuario: sessao.usuario,
+        nome: sessao.nome,
+        role: sessao.role,
+        acao: 'SESSAO_ENCERRADA_REMOTA',
+        sucesso: true,
+        motivo: `Sessão "${operadorAlvo}" encerrada pelo Admin`,
+        dispositivoInfo,
+        ipMascarado,
+      }),
+    ]);
+    return res.status(200).json({ ok: true });
+  }
+
+  if (acao === 'listar_seguranca') {
+    const sessao = lerSessaoCookie(req, segredoSessao);
+    if (!isSessaoAdmin(sessao)) {
+      return res.status(403).json({
+        ok: false,
+        error: 'Apenas o Dono / Administrador pode consultar sessões e auditoria.',
+      });
+    }
+    const lojaAlvo = sanitizarChaveLockout(sessao.lojaId || lojaId);
+    const [bootstrapDoc, idxDoc, audDoc] = await Promise.all([
+      lerDocFirestore(sa, accessToken, 'config_sistema', `bootstrap_${lojaAlvo}`).catch(() => null),
+      lerDocFirestore(sa, accessToken, 'config_sistema', docIdIndiceSessoes(lojaAlvo)).catch(() => null),
+      lerDocFirestore(sa, accessToken, 'config_sistema', docIdAuditoria(lojaAlvo)).catch(() => null),
+    ]);
+
+    const operadores = Array.from(
+      new Set([
+        'membro_dono',
+        'membro_loja',
+        ...(Array.isArray(idxDoc?.operadores) ? idxDoc.operadores : []),
+      ])
+    );
+    const limiteMs = HORAS_SESSAO_ATIVA_LISTA * 60 * 60 * 1000;
+    const agora = Date.now();
+    const docsSessao = await Promise.all(
+      operadores.map((opId) =>
+        lerDocFirestore(sa, accessToken, 'config_sistema', docIdSessao(lojaAlvo, opId)).catch(() => null)
+      )
+    );
+
+    const sessoesAtivas = docsSessao
+      .filter((d) => {
+        if (!d || d.revogada === true || !d.sessaoId) return false;
+        const ts = Number(d.timestampLogin || 0);
+        return !ts || agora - ts <= limiteMs;
+      })
+      .map((d) => ({
+        sessaoId: String(d.sessaoId),
+        operadorId: String(d.operadorId || ''),
+        usuario: String(d.usuario || ''),
+        nome: String(d.nome || ''),
+        role: String(d.role || ''),
+        dispositivoInfo: String(d.dispositivoInfo || 'Navegador Web'),
+        ipMascarado: String(d.ipMascarado || 'oculto'),
+        dataLogin: String(d.dataLogin || ''),
+        atual: Boolean(sessao.sessaoId && String(d.sessaoId) === String(sessao.sessaoId)),
+      }));
+
+    const eventosAuditoria = Array.isArray(audDoc?.eventos) ? audDoc.eventos : [];
+    return res.status(200).json({
+      ok: true,
+      sessoesAtivas,
+      eventosAuditoria,
+      lojaSenhaRevogada: Boolean(bootstrapDoc?.lojaSenhaRevogada),
+      lojaUsuario: bootstrapDoc?.lojaUsuario || null,
+      adminUsuario: bootstrapDoc?.adminUsuario || null,
+    });
+  }
+
   if (acao === 'cadastrar_ou_atualizar_credencial') {
     const sessao = lerSessaoCookie(req, segredoSessao);
-    if (!sessao || !['master', 'dono', 'admin'].includes(String(sessao.role || '').toLowerCase())) {
+    if (!isSessaoAdmin(sessao)) {
       return res.status(403).json({
         ok: false,
         error: 'Apenas o Dono / Administrador autenticado pode gerenciar senhas na nuvem.',
@@ -779,6 +1547,7 @@ export default async function handler(req, res) {
     const lojaAlvo = sanitizarChaveLockout(sessao.lojaId || lojaId);
     const usuario = normalizarIdentificador(body?.usuario);
     const senha = String(body?.senha || '');
+    const senhaAtual = String(body?.senhaAtual || '');
     const nome = String(body?.nome || '').trim();
     const cargo = String(body?.cargo || 'Técnico').trim();
     const operadorId = String(body?.operadorId || '').trim();
@@ -801,6 +1570,30 @@ export default async function handler(req, res) {
       operadorId === 'membro_loja' || operadorId === 'membro_dono'
         ? await lerDocFirestore(sa, accessToken, 'config_sistema', bootstrapDocId)
         : null;
+
+    if (operadorId === 'membro_dono') {
+      const adminAtualUser = normalizarIdentificador(
+        bootstrapAtual?.adminUsuario || sessao.usuario || ''
+      );
+      const credAtualAdmin = adminAtualUser
+        ? await lerDocFirestore(
+            sa,
+            accessToken,
+            'credenciais_acesso',
+            montarIdCredencial(lojaAlvo, adminAtualUser)
+          )
+        : null;
+      if (
+        !credAtualAdmin ||
+        !senhaAtual ||
+        !verificarHashSenhaPbkdf2(senhaAtual, credAtualAdmin.senhaHash)
+      ) {
+        return res.status(401).json({
+          ok: false,
+          error: 'Informe corretamente a Senha Atual do Administrador para confirmar a alteração.',
+        });
+      }
+    }
 
     if (operadorId === 'membro_loja' && bootstrapAtual?.adminUsuario === usuario) {
       return res.status(400).json({
@@ -835,6 +1628,7 @@ export default async function handler(req, res) {
           cargo,
           role,
           ativo: body?.ativo !== false,
+          senhaRevogada: false,
           senhaHash,
           atualizadoEm: agoraIso,
         }
@@ -844,13 +1638,19 @@ export default async function handler(req, res) {
     if (operadorId === 'membro_loja' && bootstrapAtual) {
       const usuarioAntigo = normalizarIdentificador(bootstrapAtual.lojaUsuario);
       if (usuarioAntigo && usuarioAntigo !== usuario) {
+        const credAntiga = await lerDocFirestore(
+          sa,
+          accessToken,
+          'credenciais_acesso',
+          montarIdCredencial(lojaAlvo, usuarioAntigo)
+        ).catch(() => null);
         operacoes.push(
           gravarDocFirestore(
             sa,
             accessToken,
             'credenciais_acesso',
             montarIdCredencial(lojaAlvo, usuarioAntigo),
-            { ativo: false, atualizadoEm: agoraIso }
+            { ...(credAntiga || {}), ativo: false, atualizadoEm: agoraIso }
           )
         );
       }
@@ -858,18 +1658,25 @@ export default async function handler(req, res) {
         gravarDocFirestore(sa, accessToken, 'config_sistema', bootstrapDocId, {
           ...bootstrapAtual,
           lojaUsuario: usuario,
+          lojaSenhaRevogada: false,
         })
       );
     } else if (operadorId === 'membro_dono' && bootstrapAtual) {
       const adminAntigo = normalizarIdentificador(bootstrapAtual.adminUsuario);
       if (adminAntigo && adminAntigo !== usuario) {
+        const credAdminAntiga = await lerDocFirestore(
+          sa,
+          accessToken,
+          'credenciais_acesso',
+          montarIdCredencial(lojaAlvo, adminAntigo)
+        ).catch(() => null);
         operacoes.push(
           gravarDocFirestore(
             sa,
             accessToken,
             'credenciais_acesso',
             montarIdCredencial(lojaAlvo, adminAntigo),
-            { ativo: false, atualizadoEm: agoraIso }
+            { ...(credAdminAntiga || {}), ativo: false, atualizadoEm: agoraIso }
           )
         );
       }
@@ -883,7 +1690,63 @@ export default async function handler(req, res) {
 
     await Promise.all(operacoes);
 
-    return res.status(200).json({ ok: true, uid, usuario, role });
+    let sessaoAtualizada = null;
+    if (operadorId === 'membro_dono') {
+      const novoSessaoId = crypto.randomBytes(16).toString('hex');
+      sessaoAtualizada = {
+        uid,
+        role: 'dono',
+        lojaId: lojaAlvo,
+        lojaNome: sessao.lojaNome || 'Minha Assistência Técnica',
+        nome,
+        usuario,
+        operadorId: 'membro_dono',
+        sessaoId: novoSessaoId,
+      };
+      const novoTokenCookie = assinarTokenSessao(sessaoAtualizada, segredoSessao);
+      res.setHeader(
+        'Set-Cookie',
+        montarHeaderSetCookieSessao(novoTokenCookie, req, DURACAO_SESSAO_SEGUNDOS)
+      );
+      await registrarSessaoAtivaServidor(
+        sa,
+        accessToken,
+        lojaAlvo,
+        sessaoAtualizada,
+        dispositivoInfo,
+        ip
+      );
+    } else {
+      await Promise.all([
+        revogarSessaoServidor(
+          sa,
+          accessToken,
+          lojaAlvo,
+          operadorId,
+          'A senha deste acesso foi alterada pelo Administrador. Faça login com a nova senha.'
+        ),
+        limparLockout(sa, accessToken, montarChaveLockout(lojaAlvo, usuario)),
+      ]);
+    }
+
+    await registrarAuditoriaSeguranca(sa, accessToken, lojaAlvo, {
+      usuario: sessao.usuario,
+      nome: sessao.nome,
+      role: sessao.role,
+      acao: 'SENHA_ALTERADA',
+      sucesso: true,
+      motivo: `Credencial "${usuario}" (${cargo}) criada/atualizada`,
+      dispositivoInfo,
+      ipMascarado,
+    });
+
+    return res.status(200).json({
+      ok: true,
+      uid,
+      usuario,
+      role,
+      ...(sessaoAtualizada ? { sessao: sessaoAtualizada } : {}),
+    });
   }
 
   return res.status(400).json({ ok: false, error: 'Ação de autenticação desconhecida.' });
