@@ -1,0 +1,1167 @@
+rules_version = '2';
+
+// ============================================================================
+// TechOS — Assistência Técnica | Cloud Firestore Security Rules
+// ============================================================================
+// Target Firebase Project : gen-lang-client-0672680374
+// Target Firestore DB     : ai-studio-9e85a6f9-5799-4312-8468-162bb462d926
+//
+// SECURITY ARCHITECTURE:
+// 1. Default-Deny & Zero Public Reads:
+//    Every collection requires authenticated tenant membership via server-signed
+//    Custom Token claims issued by /api/auth (`lojaId`, `role`, `is_master`).
+//    Anonymous Firebase Auth providers are explicitly rejected.
+// 2. No Hardcoded Admin Emails & No Client-Controlled Authority:
+//    Privileges (`master`, `admin`, `admin_loja`, `dono`) come strictly from
+//    `request.auth.token`, never from Firestore document fields.
+// 3. Server-Only Collections:
+//    `controle_login`, `credenciais_acesso`, `config_sistema`, and all unmapped
+//    paths (e.g., unrelated collections such as `barbearias`, `notificacoes`)
+//    are strictly denied to Client SDKs (`allow read, write: if false;`).
+// 4. Create + Update Parity & Immutable Tenant/ID Scoping:
+//    Every writable collection calls its domain validator on BOTH `create` and
+//    `update`, enforces `hasAll` + `hasOnly` strict schemas, bounds every string,
+//    list, map, and finite numeric field (anti-Denial-of-Wallet), and keeps
+//    `lojaId` and `id` immutable for non-master callers.
+// ============================================================================
+//
+// Assumed Data Model
+// ============================================================================
+//
+// Collection: assistencias/{lojaId}
+//   Document ID: lojaId (string, immutable)
+//   Fields (ConfigAssistencia + optional sync metadata):
+//     - lojaId: string (optional, <= 128, must match path {lojaId} if present)
+//     - nome: string (required, 1..200)
+//     - subtitulo: string (optional, <= 300)
+//     - cnpjOuCpf: string (optional, <= 40)
+//     - telefone: string (optional, <= 40)
+//     - whatsapp: string (optional, <= 40)
+//     - endereco: string (optional, <= 300)
+//     - cidade: string (optional, <= 120)
+//     - chavePix: string (optional, <= 200)
+//     - logoBase64: string (optional, <= 120000)
+//     - garantiaPadraoDias: number (optional, >= 0)
+//     - termoEntrada: string (optional, <= 3000)
+//     - termoGarantia: string (optional, <= 3000)
+//     - permitirVendaSemEstoque: bool (optional)
+//     - somAtivo: bool (optional)
+//     - proximoNumeroOs: number (optional, >= 0)
+//     - proximoNumeroVenda: number (optional, >= 0)
+//     - proximoNumeroOrcamento: number (optional, >= 0)
+//     - criadoEm, atualizadoEm, createdAt, updatedAt: timestamp|string(<=64)|number>=0
+//
+// Collection: equipe/{membroId}
+//   Fields (MembroEquipe + lojaId; forbids plaintext/PBKDF2 credentials):
+//     - lojaId: string (required, 1..128, immutable)
+//     - id: string (required, 1..128, immutable)
+//     - nome: string (required, 1..150)
+//     - cargo: string (required, 1..80)
+//     - usuario: string (required, 1..100)
+//     - ativo: bool (required)
+//     - senhaHash, senhaSalt: string (optional, <= 256 / <= 128; may be omitted)
+//     - FORBIDDEN: senha, pinSenha, senhaHashPbkdf2, senhaSaltPbkdf2
+//     - comissaoPercentual: number (optional, 0..100)
+//     - permissoes: map (optional, <= 32 keys, known flags bool)
+//     - dataCadastro: string (optional, <= 64)
+//     - criadoEm, atualizadoEm, createdAt, updatedAt: sync dates (optional)
+//
+// Collection: clientes/{clienteId}
+//   Fields (Cliente + lojaId):
+//     - lojaId, id: string (required, 1..128, immutable)
+//     - nome: string (required, 1..150)
+//     - telefone, cpfOuCnpj: string (optional, <= 40)
+//     - email: string (optional, <= 150)
+//     - endereco: string (optional, <= 300)
+//     - observacoes: string (optional, <= 1000)
+//     - limiteFiado, saldoDevedorTotal: number (optional, >= 0)
+//     - compras, pagamentos: list (optional, <= 2000 items)
+//     - dataCadastro: string (optional, <= 64)
+//     - ativo: bool (optional)
+//     - criadoEm, atualizadoEm, createdAt, updatedAt: sync dates (optional)
+//
+// Collection: estoque/{itemId}
+//   Fields (ItemEstoque + lojaId, ZERO public reads):
+//     - lojaId, id: string (required, 1..128, immutable)
+//     - nome: string (required, 1..200)
+//     - precoVenda, quantidade: number (required, >= 0)
+//     - codigo: string (optional, <= 100)
+//     - categoria: string (optional, <= 150)
+//     - tipo: string (optional, in ['peca', 'acessorio', 'servico'])
+//     - marca, localizacao: string (optional, <= 120)
+//     - modeloCompativel: string (optional, <= 200)
+//     - estoqueMinimo, precoCusto, garantiaDias: number (optional, >= 0)
+//     - estoqueIlimitado, ativo: bool (optional)
+//     - fornecedor: string (optional, <= 150)
+//     - descricao: string (optional, <= 1500)
+//     - foto: string (optional, <= 120000)
+//     - criadoEm, atualizadoEm, createdAt, updatedAt: sync dates (optional)
+//
+// Collection: ordens_servico/{osId}
+//   Fields (OrdemServico + lojaId, strictly private per tenant):
+//     - lojaId, id: string (required, 1..128, immutable)
+//     - numero, valorTotal: number (required, >= 0)
+//     - status: string (required, enum of 8 OS statuses)
+//     - clienteNome: string (required, 1..150)
+//     - itens: list (required, <= 200)
+//     - prioridade: string (optional, in ['normal', 'alta', 'urgente'])
+//     - clienteId, tecnicoId, vendaIdGerada, osOrigemId: string (optional, <= 128)
+//     - clienteTelefone, clienteCpf: string (optional, <= 40)
+//     - tecnicoNome: string (optional, <= 150)
+//     - aparelho: map (optional, <= 25 keys, bounded subfields)
+//     - checklistEntrada, checklistSaida: map (optional, <= 30 keys)
+//     - assinaturaEntradaBase64, assinaturaEntregaBase64: string (optional, <= 120000)
+//     - defeitoRelatado: string (optional, <= 2000)
+//     - laudoTecnico, servicoExecutado: string (optional, <= 3000)
+//     - desconto, sinalPago, valorPecas, valorServicos, valorRestante, garantiaDias,
+//       timestampAbertura, osOrigemNumero: number (optional, >= 0)
+//     - garantiaAte, previsaoEntrega, dataAbertura, dataConclusao, dataEntrega: string (<= 64)
+//     - horaAbertura, horaEntrega: string (<= 32)
+//     - formaPagamento: string (optional, payment enum)
+//     - pago, ehRetornoGarantia: bool (optional)
+//     - fotosIds: list (optional, <= 6)
+//     - fotosMeta: map (optional, <= 12 keys)
+//     - pecaEncomendada: map (optional, bounded subfields)
+//     - historico: list (optional, <= 200)
+//     - criadoEm, atualizadoEm, createdAt, updatedAt: sync dates (optional)
+//
+// Collection: orcamentos/{orcId}
+//   Fields (OrcamentoRapido + lojaId):
+//     - lojaId, id: string (required, 1..128, immutable)
+//     - numero, valorTotal: number (required, >= 0)
+//     - status: string (required, in ['aberto', 'aprovado', 'recusado', 'convertido'])
+//     - itens: list (required, <= 200)
+//     - clienteId, osConvertidaId: string (optional, <= 128)
+//     - clienteNome: string (optional, <= 150)
+//     - clienteTelefone: string (optional, <= 40)
+//     - aparelho: map (optional, bounded subfields)
+//     - defeitoRelatado: string (optional, <= 2000)
+//     - observacoes: string (optional, <= 1500)
+//     - desconto, garantiaDias, validadeDias, osConvertidaNumero: number (optional, >= 0)
+//     - validoAte, dataCriacao: string (optional, <= 64)
+//     - horaCriacao: string (optional, <= 32)
+//     - criadoEm, atualizadoEm, createdAt, updatedAt: sync dates (optional)
+//
+// Collection: vendas/{vendaId}
+//   Fields (Venda + lojaId):
+//     - lojaId, id: string (required, 1..128, immutable)
+//     - valorTotal: number (required, >= 0)
+//     - itens: list (required, <= 500)
+//     - numeroVenda, osNumero, timestamp, subtotal, desconto, valorRecebido, troco: number >= 0
+//     - origem: string (optional, in ['balcao', 'os'])
+//     - osId, operadorId, clienteId: string (optional, <= 128)
+//     - data, dataEstorno: string (optional, <= 64)
+//     - hora: string (optional, <= 32)
+//     - operadorNome, clienteNome, operadorEstornoNome: string (optional, <= 150)
+//     - formaPagamento: string (optional, payment enum)
+//     - cpfNaNota: string (optional, <= 40)
+//     - status: string (optional, in ['concluida', 'estornada'])
+//     - motivoEstorno: string (optional, <= 500)
+//     - criadoEm, atualizadoEm, createdAt, updatedAt: sync dates (optional)
+//
+// Collection: sessoes_caixa/{sessaoId}
+//   Fields (SessaoCaixaTurno + lojaId):
+//     - lojaId, id: string (required, 1..128, immutable)
+//     - status: string (required, in ['aberto', 'fechado'])
+//     - valorInicialSuprimento: number (required, >= 0)
+//     - operadorId: string (optional, <= 128)
+//     - operadorNome: string (optional, <= 150)
+//     - dataAbertura, dataFechamento: string (optional, <= 64)
+//     - horaAbertura, horaFechamento: string (optional, <= 32)
+//     - timestampAbertura, timestampFechamento: number (optional, >= 0)
+//     - valor*Informado: number (optional, >= 0)
+//     - valor*Esperado / valorTotalVendasTurno / valorTotalEsperadoGeral / diferenca*: number (optional, finite)
+//     - observacoesFechamento: string (optional, <= 1000)
+//     - criadoEm, atualizadoEm, createdAt, updatedAt: sync dates (optional)
+//
+// Collection: movimentacoes_caixa/{movId}
+//   Fields (MovimentacaoCaixa + lojaId):
+//     - lojaId, id, sessaoId: string (required, 1..128; lojaId & id immutable)
+//     - tipo: string (required, in ['suprimento', 'sangria', 'venda', 'estorno'])
+//     - valor: number (required, >= 0)
+//     - descricao: string (optional, <= 300)
+//     - operadorId: string (optional, <= 128)
+//     - operadorNome: string (optional, <= 150)
+//     - dataHora: string (optional, <= 64)
+//     - criadoEm, atualizadoEm, createdAt, updatedAt: sync dates (optional)
+//
+// Collection: despesas/{despesaId}
+//   Fields (DespesaOperacional + lojaId):
+//     - lojaId, id: string (required, 1..128, immutable)
+//     - descricao: string (required, 1..300)
+//     - valor: number (required, >= 0)
+//     - data: string (optional, <= 64)
+//     - categoria: string (optional, <= 120)
+//     - formaPagamento: string (optional, in ['dinheiro', 'pix', 'cartao_debito', 'cartao_credito', 'boleto'])
+//     - pago: bool (optional)
+//     - fornecedor: string (optional, <= 150)
+//     - observacao: string (optional, <= 500)
+//     - criadoEm, atualizadoEm, createdAt, updatedAt: sync dates (optional)
+//
+// Collection: fotos_midia/{fotoId}
+//   Fields (Media + lojaId):
+//     - lojaId, id: string (required, 1..128, immutable)
+//     - dataUrl: string (required, 1..120000)
+//     - osId: string (optional, <= 128)
+//     - tipo: string (optional, <= 40)
+//     - criadoEm, atualizadoEm, createdAt, updatedAt: sync dates (optional)
+//
+// Collection: logs_auditoria/{logId} (append-only)
+//   Fields (LogAuditoria + lojaId):
+//     - lojaId, id: string (required, 1..128)
+//     - acao: string (required, 1..120)
+//     - detalhes: string (required, <= 1500)
+//     - operadorId: string (optional, <= 128)
+//     - operadorNome: string (optional, <= 150)
+//     - dataHora: string (optional, <= 64)
+//     - criadoEm, atualizadoEm, createdAt, updatedAt: sync dates (optional)
+//
+// ============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ========================================================================
+    // Authentication & Multi-Tenant Authority Helpers (Custom Token Claims)
+    // ========================================================================
+
+    function isSignedIn() {
+      return request.auth != null
+        && (!('firebase' in request.auth.token)
+            || request.auth.token.firebase == null
+            || (request.auth.token.firebase is map
+                && request.auth.token.firebase.get('sign_in_provider', '') != 'anonymous'));
+    }
+
+    function isMaster() {
+      return isSignedIn()
+        && (request.auth.token.get('role', '') == 'master'
+            || request.auth.token.get('is_master', false) == true);
+    }
+
+    function belongsToLoja(lojaId) {
+      return isSignedIn()
+        && (isMaster()
+            || (request.auth.token.get('lojaId', '') is string
+                && request.auth.token.get('lojaId', '') != ''
+                && request.auth.token.get('lojaId', '') == lojaId));
+    }
+
+    function isAdminLoja(lojaId) {
+      return isMaster()
+        || (belongsToLoja(lojaId)
+            && request.auth.token.get('role', '') in ['admin', 'admin_loja', 'dono']);
+    }
+
+    function canUpdateLojaScoped(data, prevData) {
+      return belongsToLoja(data.lojaId)
+        && (isMaster()
+            || (belongsToLoja(prevData.lojaId) && data.lojaId == prevData.lojaId));
+    }
+
+    function isImmutableIdPreserved(data, prevData) {
+      return isMaster() || !('id' in prevData) || data.id == prevData.id;
+    }
+
+    // ========================================================================
+    // Type, Range & Size Validation Helpers (Anti-DoS / Anti-Type-Juggling)
+    // ========================================================================
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() > 0 && val.size() <= maxLen;
+    }
+
+    function isValidNumber(val) {
+      return val is number && val >= -1000000000000000 && val <= 1000000000000000;
+    }
+
+    function isNonNegNumber(val) {
+      return val is number && val >= 0 && val <= 1000000000000000;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data)
+        || data[field] == null
+        || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalNonNegNumber(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || isNonNegNumber(data[field]);
+    }
+
+    function isOptionalNumber(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || isValidNumber(data[field]);
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || data[field] is bool;
+    }
+
+    function isOptionalMap(data, field, maxKeys) {
+      return !(field in data)
+        || data[field] == null
+        || (data[field] is map && data[field].size() <= maxKeys);
+    }
+
+    function isOptionalList(data, field, maxItems) {
+      return !(field in data)
+        || data[field] == null
+        || (data[field] is list && data[field].size() <= maxItems);
+    }
+
+    function isOptionalSyncDate(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || data[field] is timestamp
+        || (data[field] is string && data[field].size() <= 64)
+        || isNonNegNumber(data[field]);
+    }
+
+    function hasValidSyncMetadata(data) {
+      return isOptionalSyncDate(data, 'criadoEm')
+        && isOptionalSyncDate(data, 'atualizadoEm')
+        && isOptionalSyncDate(data, 'createdAt')
+        && isOptionalSyncDate(data, 'updatedAt');
+    }
+
+    function isOptionalFormaPagamento(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || data[field] in ['pix', 'dinheiro', 'cartao_credito', 'cartao_debito', 'fiado'];
+    }
+
+    // ========================================================================
+    // Domain Validators (Used in BOTH create and update rules)
+    // ========================================================================
+
+    function isValidAssistenciaConfig(data, lojaId) {
+      return data.keys().hasAll(['nome'])
+        && data.keys().hasOnly([
+          'lojaId',
+          'nome',
+          'subtitulo',
+          'cnpjOuCpf',
+          'telefone',
+          'whatsapp',
+          'endereco',
+          'cidade',
+          'chavePix',
+          'logoBase64',
+          'garantiaPadraoDias',
+          'termoEntrada',
+          'termoGarantia',
+          'permitirVendaSemEstoque',
+          'somAtivo',
+          'proximoNumeroOs',
+          'proximoNumeroVenda',
+          'proximoNumeroOrcamento',
+          'criadoEm',
+          'atualizadoEm',
+          'createdAt',
+          'updatedAt'
+        ])
+        && (!('lojaId' in data)
+            || data.lojaId == null
+            || (isNonEmptyString(data.lojaId, 128) && data.lojaId == lojaId))
+        && isNonEmptyString(data.nome, 200)
+        && isOptionalString(data, 'subtitulo', 300)
+        && isOptionalString(data, 'cnpjOuCpf', 40)
+        && isOptionalString(data, 'telefone', 40)
+        && isOptionalString(data, 'whatsapp', 40)
+        && isOptionalString(data, 'endereco', 300)
+        && isOptionalString(data, 'cidade', 120)
+        && isOptionalString(data, 'chavePix', 200)
+        && isOptionalString(data, 'logoBase64', 120000)
+        && isOptionalNonNegNumber(data, 'garantiaPadraoDias')
+        && isOptionalString(data, 'termoEntrada', 3000)
+        && isOptionalString(data, 'termoGarantia', 3000)
+        && isOptionalBool(data, 'permitirVendaSemEstoque')
+        && isOptionalBool(data, 'somAtivo')
+        && isOptionalNonNegNumber(data, 'proximoNumeroOs')
+        && isOptionalNonNegNumber(data, 'proximoNumeroVenda')
+        && isOptionalNonNegNumber(data, 'proximoNumeroOrcamento')
+        && hasValidSyncMetadata(data);
+    }
+
+    function isValidPermissoesMembro(data) {
+      return !('permissoes' in data)
+        || data.permissoes == null
+        || (data.permissoes is map
+            && data.permissoes.size() <= 32
+            && isOptionalBool(data.permissoes, 'abrir_os')
+            && isOptionalBool(data.permissoes, 'editar_os')
+            && isOptionalBool(data.permissoes, 'finalizar_os')
+            && isOptionalBool(data.permissoes, 'vender_balcao')
+            && isOptionalBool(data.permissoes, 'gestao_caixa')
+            && isOptionalBool(data.permissoes, 'dar_desconto')
+            && isOptionalBool(data.permissoes, 'estornar_venda')
+            && isOptionalBool(data.permissoes, 'gerenciar_estoque')
+            && isOptionalBool(data.permissoes, 'gerenciar_clientes')
+            && isOptionalBool(data.permissoes, 'ver_relatorios')
+            && isOptionalBool(data.permissoes, 'configuracoes'));
+    }
+
+    function isValidMembroEquipe(data) {
+      return data.keys().hasAll(['lojaId', 'id', 'nome', 'cargo', 'usuario', 'ativo'])
+        && data.keys().hasOnly([
+          'lojaId',
+          'id',
+          'nome',
+          'cargo',
+          'usuario',
+          'senhaHash',
+          'senhaSalt',
+          'comissaoPercentual',
+          'ativo',
+          'permissoes',
+          'dataCadastro',
+          'criadoEm',
+          'atualizadoEm',
+          'createdAt',
+          'updatedAt'
+        ])
+        && !data.keys().hasAny(['senha', 'pinSenha', 'senhaHashPbkdf2', 'senhaSaltPbkdf2'])
+        && !('senha' in data)
+        && !('pinSenha' in data)
+        && isNonEmptyString(data.lojaId, 128)
+        && isNonEmptyString(data.id, 128)
+        && isNonEmptyString(data.nome, 150)
+        && isNonEmptyString(data.cargo, 80)
+        && isNonEmptyString(data.usuario, 100)
+        && data.ativo is bool
+        && isOptionalString(data, 'senhaHash', 256)
+        && isOptionalString(data, 'senhaSalt', 128)
+        && (!('comissaoPercentual' in data)
+            || data.comissaoPercentual == null
+            || (isValidNumber(data.comissaoPercentual)
+                && data.comissaoPercentual >= 0
+                && data.comissaoPercentual <= 100))
+        && isValidPermissoesMembro(data)
+        && isOptionalString(data, 'dataCadastro', 64)
+        && hasValidSyncMetadata(data);
+    }
+
+    function isValidCliente(data) {
+      return data.keys().hasAll(['lojaId', 'id', 'nome'])
+        && data.keys().hasOnly([
+          'lojaId',
+          'id',
+          'nome',
+          'telefone',
+          'cpfOuCnpj',
+          'email',
+          'endereco',
+          'observacoes',
+          'limiteFiado',
+          'saldoDevedorTotal',
+          'compras',
+          'pagamentos',
+          'dataCadastro',
+          'ativo',
+          'criadoEm',
+          'atualizadoEm',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isNonEmptyString(data.lojaId, 128)
+        && isNonEmptyString(data.id, 128)
+        && isNonEmptyString(data.nome, 150)
+        && isOptionalString(data, 'telefone', 40)
+        && isOptionalString(data, 'cpfOuCnpj', 40)
+        && isOptionalString(data, 'email', 150)
+        && isOptionalString(data, 'endereco', 300)
+        && isOptionalString(data, 'observacoes', 1000)
+        && isOptionalNonNegNumber(data, 'limiteFiado')
+        && isOptionalNonNegNumber(data, 'saldoDevedorTotal')
+        && isOptionalList(data, 'compras', 2000)
+        && isOptionalList(data, 'pagamentos', 2000)
+        && isOptionalString(data, 'dataCadastro', 64)
+        && isOptionalBool(data, 'ativo')
+        && hasValidSyncMetadata(data);
+    }
+
+    function isValidItemEstoque(data) {
+      return data.keys().hasAll(['lojaId', 'id', 'nome', 'precoVenda', 'quantidade'])
+        && data.keys().hasOnly([
+          'lojaId',
+          'id',
+          'codigo',
+          'nome',
+          'categoria',
+          'tipo',
+          'marca',
+          'modeloCompativel',
+          'localizacao',
+          'quantidade',
+          'estoqueMinimo',
+          'estoqueIlimitado',
+          'precoCusto',
+          'precoVenda',
+          'fornecedor',
+          'garantiaDias',
+          'descricao',
+          'foto',
+          'ativo',
+          'criadoEm',
+          'atualizadoEm',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isNonEmptyString(data.lojaId, 128)
+        && isNonEmptyString(data.id, 128)
+        && isOptionalString(data, 'codigo', 100)
+        && isNonEmptyString(data.nome, 200)
+        && isOptionalString(data, 'categoria', 150)
+        && (!('tipo' in data)
+            || data.tipo == null
+            || data.tipo in ['peca', 'acessorio', 'servico'])
+        && isOptionalString(data, 'marca', 120)
+        && isOptionalString(data, 'modeloCompativel', 200)
+        && isOptionalString(data, 'localizacao', 120)
+        && isNonNegNumber(data.quantidade)
+        && isOptionalNonNegNumber(data, 'estoqueMinimo')
+        && isOptionalBool(data, 'estoqueIlimitado')
+        && isOptionalNonNegNumber(data, 'precoCusto')
+        && isNonNegNumber(data.precoVenda)
+        && isOptionalString(data, 'fornecedor', 150)
+        && isOptionalNonNegNumber(data, 'garantiaDias')
+        && isOptionalString(data, 'descricao', 1500)
+        && isOptionalString(data, 'foto', 120000)
+        && isOptionalBool(data, 'ativo')
+        && hasValidSyncMetadata(data);
+    }
+
+    function isValidAparelhoOsMap(ap) {
+      return ap is map
+        && ap.size() <= 25
+        && ap.keys().hasOnly([
+          'tipo',
+          'marca',
+          'modelo',
+          'cor',
+          'imeiOuSerie',
+          'senhaDesbloqueio',
+          'padraoDesbloqueio',
+          'acessoriosEntregues',
+          'observacoesAparelho',
+          'localizacaoBancada'
+        ])
+        && isOptionalString(ap, 'tipo', 80)
+        && isOptionalString(ap, 'marca', 80)
+        && isOptionalString(ap, 'modelo', 120)
+        && isOptionalString(ap, 'cor', 60)
+        && isOptionalString(ap, 'imeiOuSerie', 100)
+        && isOptionalString(ap, 'senhaDesbloqueio', 100)
+        && isOptionalList(ap, 'padraoDesbloqueio', 16)
+        && isOptionalList(ap, 'acessoriosEntregues', 30)
+        && isOptionalString(ap, 'observacoesAparelho', 1500)
+        && isOptionalString(ap, 'localizacaoBancada', 120);
+    }
+
+    function isValidPecaEncomendadaMap(peca) {
+      return peca is map
+        && peca.size() <= 10
+        && peca.keys().hasOnly(['descricao', 'fornecedor', 'previsaoChegada', 'valorPrevisto'])
+        && isOptionalString(peca, 'descricao', 300)
+        && isOptionalString(peca, 'fornecedor', 150)
+        && isOptionalString(peca, 'previsaoChegada', 64)
+        && isOptionalNonNegNumber(peca, 'valorPrevisto');
+    }
+
+    function isValidOrdemServico(data) {
+      return data.keys().hasAll(['lojaId', 'id', 'numero', 'status', 'clienteNome', 'itens', 'valorTotal'])
+        && data.keys().hasOnly([
+          'lojaId',
+          'id',
+          'numero',
+          'status',
+          'prioridade',
+          'clienteId',
+          'clienteNome',
+          'clienteTelefone',
+          'clienteCpf',
+          'aparelho',
+          'checklistEntrada',
+          'checklistSaida',
+          'assinaturaEntradaBase64',
+          'assinaturaEntregaBase64',
+          'defeitoRelatado',
+          'laudoTecnico',
+          'servicoExecutado',
+          'tecnicoId',
+          'tecnicoNome',
+          'itens',
+          'desconto',
+          'sinalPago',
+          'valorPecas',
+          'valorServicos',
+          'valorTotal',
+          'valorRestante',
+          'garantiaDias',
+          'garantiaAte',
+          'previsaoEntrega',
+          'dataAbertura',
+          'horaAbertura',
+          'timestampAbertura',
+          'dataConclusao',
+          'dataEntrega',
+          'horaEntrega',
+          'formaPagamento',
+          'vendaIdGerada',
+          'pago',
+          'fotosIds',
+          'fotosMeta',
+          'pecaEncomendada',
+          'ehRetornoGarantia',
+          'osOrigemId',
+          'osOrigemNumero',
+          'historico',
+          'criadoEm',
+          'atualizadoEm',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isNonEmptyString(data.lojaId, 128)
+        && isNonEmptyString(data.id, 128)
+        && isNonNegNumber(data.numero)
+        && data.status in [
+          'aguardando_analise',
+          'em_orcamento',
+          'aguardando_peca',
+          'aprovado',
+          'em_reparo',
+          'pronto',
+          'entregue',
+          'sem_conserto'
+        ]
+        && (!('prioridade' in data)
+            || data.prioridade == null
+            || data.prioridade in ['normal', 'alta', 'urgente'])
+        && isOptionalString(data, 'clienteId', 128)
+        && isNonEmptyString(data.clienteNome, 150)
+        && isOptionalString(data, 'clienteTelefone', 40)
+        && isOptionalString(data, 'clienteCpf', 40)
+        && (!('aparelho' in data) || data.aparelho == null || isValidAparelhoOsMap(data.aparelho))
+        && isOptionalMap(data, 'checklistEntrada', 30)
+        && isOptionalMap(data, 'checklistSaida', 30)
+        && isOptionalString(data, 'assinaturaEntradaBase64', 120000)
+        && isOptionalString(data, 'assinaturaEntregaBase64', 120000)
+        && isOptionalString(data, 'defeitoRelatado', 2000)
+        && isOptionalString(data, 'laudoTecnico', 3000)
+        && isOptionalString(data, 'servicoExecutado', 3000)
+        && isOptionalString(data, 'tecnicoId', 128)
+        && isOptionalString(data, 'tecnicoNome', 150)
+        && data.itens is list
+        && data.itens.size() <= 200
+        && isOptionalNonNegNumber(data, 'desconto')
+        && isOptionalNonNegNumber(data, 'sinalPago')
+        && isOptionalNonNegNumber(data, 'valorPecas')
+        && isOptionalNonNegNumber(data, 'valorServicos')
+        && isNonNegNumber(data.valorTotal)
+        && isOptionalNonNegNumber(data, 'valorRestante')
+        && isOptionalNonNegNumber(data, 'garantiaDias')
+        && isOptionalString(data, 'garantiaAte', 64)
+        && isOptionalString(data, 'previsaoEntrega', 64)
+        && isOptionalString(data, 'dataAbertura', 64)
+        && isOptionalString(data, 'horaAbertura', 32)
+        && isOptionalNonNegNumber(data, 'timestampAbertura')
+        && isOptionalString(data, 'dataConclusao', 64)
+        && isOptionalString(data, 'dataEntrega', 64)
+        && isOptionalString(data, 'horaEntrega', 32)
+        && isOptionalFormaPagamento(data, 'formaPagamento')
+        && isOptionalString(data, 'vendaIdGerada', 128)
+        && isOptionalBool(data, 'pago')
+        && isOptionalList(data, 'fotosIds', 6)
+        && isOptionalMap(data, 'fotosMeta', 12)
+        && (!('pecaEncomendada' in data)
+            || data.pecaEncomendada == null
+            || isValidPecaEncomendadaMap(data.pecaEncomendada))
+        && isOptionalBool(data, 'ehRetornoGarantia')
+        && isOptionalString(data, 'osOrigemId', 128)
+        && isOptionalNonNegNumber(data, 'osOrigemNumero')
+        && isOptionalList(data, 'historico', 200)
+        && hasValidSyncMetadata(data);
+    }
+
+    function isValidAparelhoOrcamentoMap(ap) {
+      return ap is map
+        && ap.size() <= 10
+        && ap.keys().hasOnly(['tipo', 'marca', 'modelo'])
+        && isOptionalString(ap, 'tipo', 80)
+        && isOptionalString(ap, 'marca', 80)
+        && isOptionalString(ap, 'modelo', 120);
+    }
+
+    function isValidOrcamento(data) {
+      return data.keys().hasAll(['lojaId', 'id', 'numero', 'status', 'itens', 'valorTotal'])
+        && data.keys().hasOnly([
+          'lojaId',
+          'id',
+          'numero',
+          'status',
+          'clienteId',
+          'clienteNome',
+          'clienteTelefone',
+          'aparelho',
+          'defeitoRelatado',
+          'observacoes',
+          'itens',
+          'desconto',
+          'valorTotal',
+          'garantiaDias',
+          'validadeDias',
+          'validoAte',
+          'dataCriacao',
+          'horaCriacao',
+          'osConvertidaId',
+          'osConvertidaNumero',
+          'criadoEm',
+          'atualizadoEm',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isNonEmptyString(data.lojaId, 128)
+        && isNonEmptyString(data.id, 128)
+        && isNonNegNumber(data.numero)
+        && data.status in ['aberto', 'aprovado', 'recusado', 'convertido']
+        && isOptionalString(data, 'clienteId', 128)
+        && isOptionalString(data, 'clienteNome', 150)
+        && isOptionalString(data, 'clienteTelefone', 40)
+        && (!('aparelho' in data)
+            || data.aparelho == null
+            || isValidAparelhoOrcamentoMap(data.aparelho))
+        && isOptionalString(data, 'defeitoRelatado', 2000)
+        && isOptionalString(data, 'observacoes', 1500)
+        && data.itens is list
+        && data.itens.size() <= 200
+        && isOptionalNonNegNumber(data, 'desconto')
+        && isNonNegNumber(data.valorTotal)
+        && isOptionalNonNegNumber(data, 'garantiaDias')
+        && isOptionalNonNegNumber(data, 'validadeDias')
+        && isOptionalString(data, 'validoAte', 64)
+        && isOptionalString(data, 'dataCriacao', 64)
+        && isOptionalString(data, 'horaCriacao', 32)
+        && isOptionalString(data, 'osConvertidaId', 128)
+        && isOptionalNonNegNumber(data, 'osConvertidaNumero')
+        && hasValidSyncMetadata(data);
+    }
+
+    function isValidVenda(data) {
+      return data.keys().hasAll(['lojaId', 'id', 'valorTotal', 'itens'])
+        && data.keys().hasOnly([
+          'lojaId',
+          'id',
+          'numeroVenda',
+          'origem',
+          'osId',
+          'osNumero',
+          'data',
+          'hora',
+          'timestamp',
+          'operadorId',
+          'operadorNome',
+          'clienteId',
+          'clienteNome',
+          'itens',
+          'subtotal',
+          'desconto',
+          'valorTotal',
+          'formaPagamento',
+          'valorRecebido',
+          'troco',
+          'cpfNaNota',
+          'status',
+          'dataEstorno',
+          'operadorEstornoNome',
+          'motivoEstorno',
+          'criadoEm',
+          'atualizadoEm',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isNonEmptyString(data.lojaId, 128)
+        && isNonEmptyString(data.id, 128)
+        && isOptionalNonNegNumber(data, 'numeroVenda')
+        && (!('origem' in data) || data.origem == null || data.origem in ['balcao', 'os'])
+        && isOptionalString(data, 'osId', 128)
+        && isOptionalNonNegNumber(data, 'osNumero')
+        && isOptionalString(data, 'data', 64)
+        && isOptionalString(data, 'hora', 32)
+        && isOptionalNonNegNumber(data, 'timestamp')
+        && isOptionalString(data, 'operadorId', 128)
+        && isOptionalString(data, 'operadorNome', 150)
+        && isOptionalString(data, 'clienteId', 128)
+        && isOptionalString(data, 'clienteNome', 150)
+        && data.itens is list
+        && data.itens.size() <= 500
+        && isOptionalNonNegNumber(data, 'subtotal')
+        && isOptionalNonNegNumber(data, 'desconto')
+        && isNonNegNumber(data.valorTotal)
+        && isOptionalFormaPagamento(data, 'formaPagamento')
+        && isOptionalNonNegNumber(data, 'valorRecebido')
+        && isOptionalNonNegNumber(data, 'troco')
+        && isOptionalString(data, 'cpfNaNota', 40)
+        && (!('status' in data) || data.status == null || data.status in ['concluida', 'estornada'])
+        && isOptionalString(data, 'dataEstorno', 64)
+        && isOptionalString(data, 'operadorEstornoNome', 150)
+        && isOptionalString(data, 'motivoEstorno', 500)
+        && hasValidSyncMetadata(data);
+    }
+
+    function isValidSessaoCaixa(data) {
+      return data.keys().hasAll(['lojaId', 'id', 'status', 'valorInicialSuprimento'])
+        && data.keys().hasOnly([
+          'lojaId',
+          'id',
+          'operadorId',
+          'operadorNome',
+          'dataAbertura',
+          'horaAbertura',
+          'timestampAbertura',
+          'status',
+          'valorInicialSuprimento',
+          'dataFechamento',
+          'horaFechamento',
+          'timestampFechamento',
+          'valorDinheiroInformado',
+          'valorCartaoInformado',
+          'valorPixInformado',
+          'valorTotalInformado',
+          'valorDinheiroEsperado',
+          'valorCartaoEsperado',
+          'valorPixEsperado',
+          'valorFiadoEsperado',
+          'valorTotalVendasTurno',
+          'valorTotalEsperadoGeral',
+          'diferencaDinheiro',
+          'diferencaCartao',
+          'diferencaPix',
+          'diferencaTotalGeral',
+          'observacoesFechamento',
+          'criadoEm',
+          'atualizadoEm',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isNonEmptyString(data.lojaId, 128)
+        && isNonEmptyString(data.id, 128)
+        && isOptionalString(data, 'operadorId', 128)
+        && isOptionalString(data, 'operadorNome', 150)
+        && isOptionalString(data, 'dataAbertura', 64)
+        && isOptionalString(data, 'horaAbertura', 32)
+        && isOptionalNonNegNumber(data, 'timestampAbertura')
+        && data.status in ['aberto', 'fechado']
+        && isNonNegNumber(data.valorInicialSuprimento)
+        && isOptionalString(data, 'dataFechamento', 64)
+        && isOptionalString(data, 'horaFechamento', 32)
+        && isOptionalNonNegNumber(data, 'timestampFechamento')
+        && isOptionalNonNegNumber(data, 'valorDinheiroInformado')
+        && isOptionalNonNegNumber(data, 'valorCartaoInformado')
+        && isOptionalNonNegNumber(data, 'valorPixInformado')
+        && isOptionalNonNegNumber(data, 'valorTotalInformado')
+        && isOptionalNumber(data, 'valorDinheiroEsperado')
+        && isOptionalNumber(data, 'valorCartaoEsperado')
+        && isOptionalNumber(data, 'valorPixEsperado')
+        && isOptionalNumber(data, 'valorFiadoEsperado')
+        && isOptionalNumber(data, 'valorTotalVendasTurno')
+        && isOptionalNumber(data, 'valorTotalEsperadoGeral')
+        && isOptionalNumber(data, 'diferencaDinheiro')
+        && isOptionalNumber(data, 'diferencaCartao')
+        && isOptionalNumber(data, 'diferencaPix')
+        && isOptionalNumber(data, 'diferencaTotalGeral')
+        && isOptionalString(data, 'observacoesFechamento', 1000)
+        && hasValidSyncMetadata(data);
+    }
+
+    function isValidMovimentacaoCaixa(data) {
+      return data.keys().hasAll(['lojaId', 'id', 'sessaoId', 'tipo', 'valor'])
+        && data.keys().hasOnly([
+          'lojaId',
+          'id',
+          'sessaoId',
+          'tipo',
+          'valor',
+          'descricao',
+          'operadorId',
+          'operadorNome',
+          'dataHora',
+          'criadoEm',
+          'atualizadoEm',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isNonEmptyString(data.lojaId, 128)
+        && isNonEmptyString(data.id, 128)
+        && isNonEmptyString(data.sessaoId, 128)
+        && data.tipo in ['suprimento', 'sangria', 'venda', 'estorno']
+        && isNonNegNumber(data.valor)
+        && isOptionalString(data, 'descricao', 300)
+        && isOptionalString(data, 'operadorId', 128)
+        && isOptionalString(data, 'operadorNome', 150)
+        && isOptionalString(data, 'dataHora', 64)
+        && hasValidSyncMetadata(data);
+    }
+
+    function isValidDespesa(data) {
+      return data.keys().hasAll(['lojaId', 'id', 'descricao', 'valor'])
+        && data.keys().hasOnly([
+          'lojaId',
+          'id',
+          'data',
+          'categoria',
+          'descricao',
+          'valor',
+          'formaPagamento',
+          'pago',
+          'fornecedor',
+          'observacao',
+          'criadoEm',
+          'atualizadoEm',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isNonEmptyString(data.lojaId, 128)
+        && isNonEmptyString(data.id, 128)
+        && isOptionalString(data, 'data', 64)
+        && isOptionalString(data, 'categoria', 120)
+        && isNonEmptyString(data.descricao, 300)
+        && isNonNegNumber(data.valor)
+        && (!('formaPagamento' in data)
+            || data.formaPagamento == null
+            || data.formaPagamento in ['dinheiro', 'pix', 'cartao_debito', 'cartao_credito', 'boleto'])
+        && isOptionalBool(data, 'pago')
+        && isOptionalString(data, 'fornecedor', 150)
+        && isOptionalString(data, 'observacao', 500)
+        && hasValidSyncMetadata(data);
+    }
+
+    function isValidFotoMidia(data) {
+      return data.keys().hasAll(['lojaId', 'id', 'dataUrl'])
+        && data.keys().hasOnly([
+          'lojaId',
+          'id',
+          'dataUrl',
+          'osId',
+          'tipo',
+          'criadoEm',
+          'atualizadoEm',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isNonEmptyString(data.lojaId, 128)
+        && isNonEmptyString(data.id, 128)
+        && data.dataUrl is string
+        && data.dataUrl.size() > 0
+        && data.dataUrl.size() <= 120000
+        && isOptionalString(data, 'osId', 128)
+        && isOptionalString(data, 'tipo', 40)
+        && hasValidSyncMetadata(data);
+    }
+
+    function isValidLogAuditoria(data) {
+      return data.keys().hasAll(['lojaId', 'id', 'acao', 'detalhes'])
+        && data.keys().hasOnly([
+          'lojaId',
+          'id',
+          'operadorId',
+          'operadorNome',
+          'acao',
+          'detalhes',
+          'dataHora',
+          'criadoEm',
+          'atualizadoEm',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isNonEmptyString(data.lojaId, 128)
+        && isNonEmptyString(data.id, 128)
+        && isOptionalString(data, 'operadorId', 128)
+        && isOptionalString(data, 'operadorNome', 150)
+        && isNonEmptyString(data.acao, 120)
+        && data.detalhes is string
+        && data.detalhes.size() <= 1500
+        && isOptionalString(data, 'dataHora', 64)
+        && hasValidSyncMetadata(data);
+    }
+
+    // ========================================================================
+    // Server-Only Collections (Blocked to All Client SDKs)
+    // ========================================================================
+
+    match /controle_login/{docId} {
+      allow read, write: if false;
+    }
+
+    match /credenciais_acesso/{docId} {
+      allow read, write: if false;
+    }
+
+    match /config_sistema/{docId} {
+      allow read, write: if false;
+    }
+
+    // ========================================================================
+    // Tenant-Scoped Collections (Strict Zero-Public-Reads Policy)
+    // ========================================================================
+
+    match /assistencias/{lojaId} {
+      allow read: if isMaster() || belongsToLoja(lojaId);
+      allow create: if isAdminLoja(lojaId)
+                    && isValidAssistenciaConfig(request.resource.data, lojaId);
+      allow update: if isAdminLoja(lojaId)
+                    && isValidAssistenciaConfig(request.resource.data, lojaId);
+      allow delete: if isMaster();
+    }
+
+    match /equipe/{membroId} {
+      allow read: if isMaster() || belongsToLoja(resource.data.lojaId);
+      allow create: if isValidMembroEquipe(request.resource.data)
+                    && isAdminLoja(request.resource.data.lojaId);
+      allow update: if isValidMembroEquipe(request.resource.data)
+                    && isAdminLoja(request.resource.data.lojaId)
+                    && canUpdateLojaScoped(request.resource.data, resource.data)
+                    && isImmutableIdPreserved(request.resource.data, resource.data);
+      allow delete: if isMaster()
+                    || ('lojaId' in resource.data && isAdminLoja(resource.data.lojaId));
+    }
+
+    match /clientes/{clienteId} {
+      allow read: if isMaster() || belongsToLoja(resource.data.lojaId);
+      allow create: if isSignedIn()
+                    && isValidCliente(request.resource.data)
+                    && belongsToLoja(request.resource.data.lojaId);
+      allow update: if isSignedIn()
+                    && isValidCliente(request.resource.data)
+                    && canUpdateLojaScoped(request.resource.data, resource.data)
+                    && isImmutableIdPreserved(request.resource.data, resource.data);
+      allow delete: if isMaster()
+                    || ('lojaId' in resource.data && isAdminLoja(resource.data.lojaId));
+    }
+
+    match /estoque/{itemId} {
+      allow read: if isMaster() || belongsToLoja(resource.data.lojaId);
+      allow create: if isSignedIn()
+                    && isValidItemEstoque(request.resource.data)
+                    && belongsToLoja(request.resource.data.lojaId);
+      allow update: if isSignedIn()
+                    && isValidItemEstoque(request.resource.data)
+                    && canUpdateLojaScoped(request.resource.data, resource.data)
+                    && isImmutableIdPreserved(request.resource.data, resource.data);
+      allow delete: if isMaster()
+                    || ('lojaId' in resource.data && isAdminLoja(resource.data.lojaId));
+    }
+
+    match /ordens_servico/{osId} {
+      allow read: if isMaster() || belongsToLoja(resource.data.lojaId);
+      allow create: if isSignedIn()
+                    && isValidOrdemServico(request.resource.data)
+                    && belongsToLoja(request.resource.data.lojaId);
+      allow update: if isSignedIn()
+                    && isValidOrdemServico(request.resource.data)
+                    && canUpdateLojaScoped(request.resource.data, resource.data)
+                    && isImmutableIdPreserved(request.resource.data, resource.data);
+      allow delete: if isMaster()
+                    || ('lojaId' in resource.data && isAdminLoja(resource.data.lojaId));
+    }
+
+    match /orcamentos/{orcId} {
+      allow read: if isMaster() || belongsToLoja(resource.data.lojaId);
+      allow create: if isSignedIn()
+                    && isValidOrcamento(request.resource.data)
+                    && belongsToLoja(request.resource.data.lojaId);
+      allow update: if isSignedIn()
+                    && isValidOrcamento(request.resource.data)
+                    && canUpdateLojaScoped(request.resource.data, resource.data)
+                    && isImmutableIdPreserved(request.resource.data, resource.data);
+      allow delete: if isMaster()
+                    || ('lojaId' in resource.data && isAdminLoja(resource.data.lojaId));
+    }
+
+    match /vendas/{vendaId} {
+      allow read: if isMaster() || belongsToLoja(resource.data.lojaId);
+      allow create: if isSignedIn()
+                    && isValidVenda(request.resource.data)
+                    && belongsToLoja(request.resource.data.lojaId);
+      allow update: if isValidVenda(request.resource.data)
+                    && isAdminLoja(request.resource.data.lojaId)
+                    && canUpdateLojaScoped(request.resource.data, resource.data)
+                    && isImmutableIdPreserved(request.resource.data, resource.data);
+      allow delete: if isMaster();
+    }
+
+    match /sessoes_caixa/{sessaoId} {
+      allow read: if isMaster() || belongsToLoja(resource.data.lojaId);
+      allow create: if isSignedIn()
+                    && isValidSessaoCaixa(request.resource.data)
+                    && belongsToLoja(request.resource.data.lojaId);
+      allow update: if isSignedIn()
+                    && isValidSessaoCaixa(request.resource.data)
+                    && canUpdateLojaScoped(request.resource.data, resource.data)
+                    && isImmutableIdPreserved(request.resource.data, resource.data)
+                    && (isMaster()
+                        || ('lojaId' in resource.data && isAdminLoja(resource.data.lojaId))
+                        || resource.data.get('status', '') == 'aberto');
+      allow delete: if isMaster();
+    }
+
+    match /movimentacoes_caixa/{movId} {
+      allow read: if isMaster() || belongsToLoja(resource.data.lojaId);
+      allow create: if isSignedIn()
+                    && isValidMovimentacaoCaixa(request.resource.data)
+                    && belongsToLoja(request.resource.data.lojaId);
+      allow update: if isValidMovimentacaoCaixa(request.resource.data)
+                    && isAdminLoja(request.resource.data.lojaId)
+                    && canUpdateLojaScoped(request.resource.data, resource.data)
+                    && isImmutableIdPreserved(request.resource.data, resource.data);
+      allow delete: if isMaster();
+    }
+
+    match /despesas/{despesaId} {
+      allow read: if isMaster() || belongsToLoja(resource.data.lojaId);
+      allow create: if isSignedIn()
+                    && isValidDespesa(request.resource.data)
+                    && belongsToLoja(request.resource.data.lojaId);
+      allow update: if isSignedIn()
+                    && isValidDespesa(request.resource.data)
+                    && canUpdateLojaScoped(request.resource.data, resource.data)
+                    && isImmutableIdPreserved(request.resource.data, resource.data);
+      allow delete: if isMaster()
+                    || ('lojaId' in resource.data && isAdminLoja(resource.data.lojaId));
+    }
+
+    match /fotos_midia/{fotoId} {
+      allow read: if isMaster() || belongsToLoja(resource.data.lojaId);
+      allow create: if isSignedIn()
+                    && isValidFotoMidia(request.resource.data)
+                    && belongsToLoja(request.resource.data.lojaId);
+      allow update: if isSignedIn()
+                    && isValidFotoMidia(request.resource.data)
+                    && canUpdateLojaScoped(request.resource.data, resource.data)
+                    && isImmutableIdPreserved(request.resource.data, resource.data);
+      allow delete: if isMaster()
+                    || ('lojaId' in resource.data && belongsToLoja(resource.data.lojaId));
+    }
+
+    match /logs_auditoria/{logId} {
+      allow read: if isMaster() || belongsToLoja(resource.data.lojaId);
+      allow create: if isSignedIn()
+                    && isValidLogAuditoria(request.resource.data)
+                    && belongsToLoja(request.resource.data.lojaId);
+      allow update, delete: if false;
+    }
+
+    // ========================================================================
+    // Catch-All Default Deny (Blocks unmapped collections & all subcollections)
+    // ========================================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

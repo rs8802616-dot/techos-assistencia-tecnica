@@ -1,0 +1,2883 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Bell,
+  BookOpen,
+  CalendarClock,
+  Camera,
+  ClipboardList,
+  DollarSign,
+  Download,
+  LayoutDashboard,
+  Menu,
+  Package,
+  PackagePlus,
+  Pencil,
+  PieChart,
+  Plus,
+  Receipt,
+  Search,
+  Settings,
+  ShieldCheck,
+  ShoppingCart,
+  Tag,
+  TrendingUp,
+  Users,
+  Wrench,
+  X,
+} from 'lucide-react';
+import {
+  CATEGORIAS_ASSISTENCIA,
+  Cliente,
+  CompraFiado,
+  ConfigAssistencia,
+  DespesaOperacional,
+  FormaPagamento,
+  ItemCarrinho,
+  ItemEstoque,
+  LogAuditoria,
+  MembroEquipe,
+  MovimentacaoCaixa,
+  OrcamentoRapido,
+  OrdemServico,
+  SessaoCaixaTurno,
+  StatusOrdemServico,
+  TipoItemEstoque,
+  Venda,
+  VendaItem,
+} from './types';
+import {
+  aplicarDeltaEstoqueOs,
+  aplicarEntradaLoteEstoque,
+  CHAVES_BANCO_LOCAL,
+  converterOrcamentoEmOs,
+  criarOsRetornoGarantia,
+  EntradaReposicaoEstoque,
+  exportarBackupCompleto,
+  inicializarBancoLocalSeNecessario,
+  limparParaUsoLimpo,
+  restaurarBackupCompleto,
+  validarEstruturaBackup,
+} from './lib/localDatabase';
+import { lerJsonStorage, salvarJsonStorage } from './lib/safeStorage';
+import {
+  carregarTodasImagensIndexedDB,
+  importarImagensEmLoteIndexedDB,
+  obterFotoCache,
+  subscreverCacheImagens,
+} from './lib/imageIndexedDB';
+import {
+  adicionarDiasIso,
+  obterDataHoraBr,
+  obterDataLocalISO,
+  obterHoraLocalHHMM,
+} from './lib/dateUtils';
+import { tocarBeep, tocarSomAlerta, tocarSomSucesso } from './lib/soundUtils';
+import {
+  formatarMoeda,
+  formatarNumeroOrcamento,
+  formatarNumeroOs,
+  isOsAtrasada,
+  STATUS_OS_META,
+} from './utils/formatters';
+import { gerarIdLocal } from './utils/security';
+import {
+  SessaoServidor,
+  obterLojaIdAtual,
+  sincronizarSessaoFirebase,
+} from './lib/authClient';
+import {
+  StatusSyncNuvem,
+  carregarEstadoNuvemLoja,
+  cloudSyncAtivo,
+  salvarConfigAssistenciaNuvem,
+  salvarFotoMidiaNuvem,
+  sincronizarColecaoNuvem,
+  sincronizarLogsNovosNuvem,
+} from './lib/cloudDatabase';
+import { useVoltarHierarquico } from './hooks/useVoltarHierarquico';
+
+import { DashboardView } from './components/DashboardView';
+import { OrdemServicoBoard } from './components/OrdemServicoBoard';
+import { AbaOsModal, OrdemServicoModal } from './components/OrdemServicoModal';
+import { OrcamentosView } from './components/OrcamentosView';
+import { AgendaBancadaModal } from './components/AgendaBancadaModal';
+import { ImprimirOsModal } from './components/ImprimirOsModal';
+import { FinalizarOsModal } from './components/FinalizarOsModal';
+import { CaixaPdvLateralPanel } from './components/CaixaPdvLateralPanel';
+import { CadastroItemModal } from './components/CadastroItemModal';
+import { ReposicaoEstoqueModal } from './components/ReposicaoEstoqueModal';
+import { GarantiasView } from './components/GarantiasView';
+import { DespesasModal } from './components/DespesasModal';
+import { ClientesView } from './components/ClientesView';
+import { GestaoCaixaModal } from './components/GestaoCaixaModal';
+import { CupomVendaModal } from './components/CupomVendaModal';
+import { AbaCentralRelatorios, CentralRelatoriosModal } from './components/CentralRelatoriosModal';
+import { GraficosAnaliseModal } from './components/GraficosAnaliseModal';
+import { EtiquetasModal } from './components/EtiquetasModal';
+import { CentroNotificacoesModal } from './components/CentroNotificacoesModal';
+import { ConfiguracoesModal } from './components/ConfiguracoesModal';
+import { TelaLoginModal } from './components/TelaLoginModal';
+import { ManualUsuarioModal } from './components/ManualUsuarioModal';
+import { LeitorCameraModal } from './components/LeitorCameraModal';
+
+type AbaPrincipal =
+  | 'dashboard'
+  | 'os'
+  | 'orcamentos'
+  | 'pdv'
+  | 'estoque'
+  | 'garantias'
+  | 'clientes';
+
+const TITULOS_ABAS: Record<AbaPrincipal, { titulo: string; buscaPlaceholder: string }> = {
+  dashboard: {
+    titulo: 'Início',
+    buscaPlaceholder: 'Buscar OS, cliente ou peça...',
+  },
+  os: {
+    titulo: 'Ordens de Serviço',
+    buscaPlaceholder: 'Buscar OS por nº, cliente, aparelho ou IMEI...',
+  },
+  orcamentos: {
+    titulo: 'Orçamentos Rápidos',
+    buscaPlaceholder: 'Buscar orçamento por nº, cliente ou aparelho...',
+  },
+  pdv: {
+    titulo: 'PDV Balcão',
+    buscaPlaceholder: 'Buscar peça, acessório ou serviço para lançar no caixa...',
+  },
+  estoque: {
+    titulo: 'Estoque & Peças',
+    buscaPlaceholder: 'Buscar peça por nome, código ou modelo compatível...',
+  },
+  garantias: {
+    titulo: 'Garantias',
+    buscaPlaceholder: 'Buscar garantia por OS, cliente ou IMEI...',
+  },
+  clientes: {
+    titulo: 'Clientes',
+    buscaPlaceholder: 'Buscar cliente por nome, telefone ou CPF...',
+  },
+};
+
+export default function App() {
+  const [estadoInicial] = useState(() => inicializarBancoLocalSeNecessario());
+
+  const [config, setConfig] = useState<ConfigAssistencia>(estadoInicial.config);
+  const [equipe, setEquipe] = useState<MembroEquipe[]>(estadoInicial.equipe);
+  const [clientes, setClientes] = useState<Cliente[]>(estadoInicial.clientes);
+  const [estoque, setEstoque] = useState<ItemEstoque[]>(estadoInicial.estoque);
+  const [ordens, setOrdens] = useState<OrdemServico[]>(estadoInicial.ordens);
+  const [orcamentos, setOrcamentos] = useState<OrcamentoRapido[]>(estadoInicial.orcamentos);
+  const [vendas, setVendas] = useState<Venda[]>(estadoInicial.vendas);
+  const [sessoesCaixa, setSessoesCaixa] = useState<SessaoCaixaTurno[]>(estadoInicial.sessoesCaixa);
+  const [movimentacoesCaixa, setMovimentacoesCaixa] = useState<MovimentacaoCaixa[]>(
+    estadoInicial.movimentacoesCaixa
+  );
+  const [despesas, setDespesas] = useState<DespesaOperacional[]>(estadoInicial.despesas);
+  const [logsAuditoria, setLogsAuditoria] = useState<LogAuditoria[]>(estadoInicial.logsAuditoria);
+
+  const [membroAtivoId, setMembroAtivoId] = useState<string>(() => {
+    const salvo = lerJsonStorage<string>(CHAVES_BANCO_LOCAL.SESSAO_MEMBRO_ID, '');
+    return salvo || estadoInicial.equipe[0]?.id || 'membro_dono';
+  });
+
+  const membroAtivo = useMemo(
+    () => equipe.find((m) => m.id === membroAtivoId && m.ativo) || equipe[0],
+    [equipe, membroAtivoId]
+  );
+
+  // Persistência local automática
+  useEffect(() => {
+    salvarJsonStorage(CHAVES_BANCO_LOCAL.CONFIG, config);
+  }, [config]);
+  useEffect(() => {
+    salvarJsonStorage(CHAVES_BANCO_LOCAL.EQUIPE, equipe);
+  }, [equipe]);
+  useEffect(() => {
+    salvarJsonStorage(CHAVES_BANCO_LOCAL.CLIENTES, clientes);
+  }, [clientes]);
+  useEffect(() => {
+    salvarJsonStorage(CHAVES_BANCO_LOCAL.ESTOQUE, estoque);
+  }, [estoque]);
+  useEffect(() => {
+    salvarJsonStorage(CHAVES_BANCO_LOCAL.ORDENS, ordens);
+  }, [ordens]);
+  useEffect(() => {
+    salvarJsonStorage(CHAVES_BANCO_LOCAL.ORCAMENTOS, orcamentos);
+  }, [orcamentos]);
+  useEffect(() => {
+    salvarJsonStorage(CHAVES_BANCO_LOCAL.VENDAS, vendas);
+  }, [vendas]);
+  useEffect(() => {
+    salvarJsonStorage(CHAVES_BANCO_LOCAL.SESSOES_CAIXA, sessoesCaixa);
+  }, [sessoesCaixa]);
+  useEffect(() => {
+    salvarJsonStorage(CHAVES_BANCO_LOCAL.MOVIMENTACOES_CAIXA, movimentacoesCaixa);
+  }, [movimentacoesCaixa]);
+  useEffect(() => {
+    salvarJsonStorage(CHAVES_BANCO_LOCAL.DESPESAS, despesas);
+  }, [despesas]);
+  useEffect(() => {
+    salvarJsonStorage(CHAVES_BANCO_LOCAL.LOGS, logsAuditoria.slice(0, 200));
+  }, [logsAuditoria]);
+  useEffect(() => {
+    salvarJsonStorage(CHAVES_BANCO_LOCAL.SESSAO_MEMBRO_ID, membroAtivo?.id || 'membro_dono');
+  }, [membroAtivo?.id]);
+
+  // Cache de imagens IndexedDB
+  const [, setVersaoImagens] = useState(0);
+  useEffect(() => {
+    carregarTodasImagensIndexedDB().catch(() => {});
+    return subscreverCacheImagens(() => setVersaoImagens((v) => v + 1));
+  }, []);
+
+  // UI e Navegação
+  const [abaPrincipal, setAbaPrincipal] = useState<AbaPrincipal>('os');
+  const [busca, setBusca] = useState('');
+  const [filtroTipoEstoque, setFiltroTipoEstoque] = useState<'todos' | TipoItemEstoque>('todos');
+  const [filtroCategoriaEstoque, setFiltroCategoriaEstoque] = useState<string>('todas');
+  const [apenasEstoqueBaixo, setApenasEstoqueBaixo] = useState<boolean>(false);
+  const [menuAtivo, setMenuAtivo] = useState(false);
+
+  // Carrinho Balcão
+  const [carrinho, setCarrinho] = useState<ItemCarrinho[]>([]);
+  const [modalCarrinhoMobile, setModalCarrinhoMobile] = useState(false);
+
+  // Modais
+  const [modalOsAberto, setModalOsAberto] = useState(false);
+  const [osEdicao, setOsEdicao] = useState<OrdemServico | null>(null);
+  const [abaOsModalInicial, setAbaOsModalInicial] = useState<AbaOsModal>('atendimento');
+  const [osParaImprimir, setOsParaImprimir] = useState<OrdemServico | null>(null);
+  const [osParaFinalizar, setOsParaFinalizar] = useState<OrdemServico | null>(null);
+
+  const [modalCadastroItem, setModalCadastroItem] = useState(false);
+  const [itemEstoqueEdicao, setItemEstoqueEdicao] = useState<ItemEstoque | null>(null);
+  const [codigoInicialCadastro, setCodigoInicialCadastro] = useState('');
+  const [modalReposicaoVisivel, setModalReposicaoVisivel] = useState(false);
+
+  const [modalDespesasVisivel, setModalDespesasVisivel] = useState(false);
+  const [modalCaixaVisivel, setModalCaixaVisivel] = useState(false);
+  const [cupomVendaAtual, setCupomVendaAtual] = useState<{
+    venda: Venda;
+    telefone?: string;
+  } | null>(null);
+  const [modalRelatoriosVisivel, setModalRelatoriosVisivel] = useState(false);
+  const [abaRelatoriosInicial, setAbaRelatoriosInicial] =
+    useState<AbaCentralRelatorios>('faturamento');
+  const [modalGraficosVisivel, setModalGraficosVisivel] = useState(false);
+  const [modalEtiquetasVisivel, setModalEtiquetasVisivel] = useState(false);
+  const [modalNotificacoesVisivel, setModalNotificacoesVisivel] = useState(false);
+  const [modalAgendaVisivel, setModalAgendaVisivel] = useState(false);
+  const [modalConfigVisivel, setModalConfigVisivel] = useState(false);
+  const [modalLoginVisivel, setModalLoginVisivel] = useState(false);
+  const [modalManualVisivel, setModalManualVisivel] = useState(false);
+
+  useVoltarHierarquico(menuAtivo, () => setMenuAtivo(false));
+  useVoltarHierarquico(modalCarrinhoMobile, () => setModalCarrinhoMobile(false));
+
+  const [cameraConfig, setCameraConfig] = useState<{
+    visivel: boolean;
+    onDetectado: (cod: string) => void;
+  }>({ visivel: false, onDetectado: () => {} });
+
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const [sessaoNuvem, setSessaoNuvem] = useState<SessaoServidor | null>(null);
+  const [statusNuvem, setStatusNuvem] = useState<StatusSyncNuvem>('offline');
+  const hidratandoNuvemRef = useRef<boolean>(false);
+
+  const sincronizarEstadoAtualNuvem = async (lojaOverride?: string) => {
+    const lojaAlvo = lojaOverride || sessaoNuvem?.lojaId || obterLojaIdAtual();
+    if (!cloudSyncAtivo() || !lojaAlvo) return;
+    setStatusNuvem('sincronizando');
+    const ehAdminNuvem = ['master', 'admin', 'admin_loja', 'dono'].includes(
+      String(sessaoNuvem?.role || '').toLowerCase()
+    );
+    try {
+      const tarefas: Array<Promise<unknown>> = [
+        sincronizarColecaoNuvem(lojaAlvo, 'clientes', clientes, {
+          permitirRemocao: ehAdminNuvem,
+        }),
+        sincronizarColecaoNuvem(lojaAlvo, 'estoque', estoque, {
+          permitirRemocao: ehAdminNuvem,
+        }),
+        sincronizarColecaoNuvem(lojaAlvo, 'ordens_servico', ordens, {
+          permitirRemocao: ehAdminNuvem,
+        }),
+        sincronizarColecaoNuvem(lojaAlvo, 'orcamentos', orcamentos, {
+          permitirRemocao: ehAdminNuvem,
+        }),
+        sincronizarColecaoNuvem(lojaAlvo, 'vendas', vendas, {
+          apenasCriacao: !ehAdminNuvem,
+        }),
+        sincronizarColecaoNuvem(lojaAlvo, 'sessoes_caixa', sessoesCaixa),
+        sincronizarColecaoNuvem(lojaAlvo, 'movimentacoes_caixa', movimentacoesCaixa, {
+          apenasCriacao: !ehAdminNuvem,
+        }),
+        sincronizarColecaoNuvem(lojaAlvo, 'despesas', despesas, {
+          permitirRemocao: ehAdminNuvem,
+        }),
+        sincronizarLogsNovosNuvem(lojaAlvo, logsAuditoria.slice(0, 100)),
+      ];
+
+      if (ehAdminNuvem) {
+        tarefas.unshift(
+          salvarConfigAssistenciaNuvem(lojaAlvo, config),
+          sincronizarColecaoNuvem(lojaAlvo, 'equipe', equipe, { permitirRemocao: true })
+        );
+      }
+
+      const resultados = await Promise.allSettled(tarefas);
+      const imagensLocais = await carregarTodasImagensIndexedDB();
+      for (const [fotoId, dataUrl] of Object.entries(imagensLocais)) {
+        await salvarFotoMidiaNuvem(lojaAlvo, fotoId, dataUrl);
+      }
+      const todasFalharam =
+        resultados.length > 0 && resultados.every((r) => r.status === 'rejected');
+      setStatusNuvem(todasFalharam ? 'erro' : 'conectado');
+    } catch {
+      setStatusNuvem('erro');
+    }
+  };
+
+  const carregarOuSubirLojaNuvem = async (sessao: SessaoServidor) => {
+    setStatusNuvem('sincronizando');
+    hidratandoNuvemRef.current = true;
+    try {
+      const remotos = await carregarEstadoNuvemLoja(sessao.lojaId);
+      if (remotos && remotos.possuiDados) {
+        if (remotos.config) {
+          setConfig((prev) => ({ ...prev, ...remotos.config }));
+        }
+        if (remotos.equipe.length > 0) {
+          setEquipe((prevLocal) =>
+            remotos.equipe.map((mNuvem) => {
+              const local = prevLocal.find((m) => m.id === mNuvem.id);
+              return local?.senhaHash
+                ? { ...mNuvem, senhaHash: local.senhaHash, senhaSalt: local.senhaSalt }
+                : mNuvem;
+            })
+          );
+        }
+        if (remotos.clientes.length > 0) setClientes(remotos.clientes);
+        if (remotos.estoque.length > 0) setEstoque(remotos.estoque);
+        if (remotos.ordens.length > 0) setOrdens(remotos.ordens);
+        if (remotos.orcamentos.length > 0) setOrcamentos(remotos.orcamentos);
+        if (remotos.vendas.length > 0) setVendas(remotos.vendas);
+        if (remotos.sessoesCaixa.length > 0) setSessoesCaixa(remotos.sessoesCaixa);
+        if (remotos.movimentacoesCaixa.length > 0) {
+          setMovimentacoesCaixa(remotos.movimentacoesCaixa);
+        }
+        if (remotos.despesas.length > 0) setDespesas(remotos.despesas);
+        if (remotos.logsAuditoria.length > 0) setLogsAuditoria(remotos.logsAuditoria);
+        if (Object.keys(remotos.fotosMidia).length > 0) {
+          await importarImagensEmLoteIndexedDB(remotos.fotosMidia);
+        }
+        setStatusNuvem('conectado');
+      } else {
+        await sincronizarEstadoAtualNuvem(sessao.lojaId);
+      }
+    } catch {
+      setStatusNuvem('erro');
+    } finally {
+      window.setTimeout(() => {
+        hidratandoNuvemRef.current = false;
+      }, 300);
+    }
+  };
+
+  useEffect(() => {
+    let ativo = true;
+    const lojaId = obterLojaIdAtual();
+    sincronizarSessaoFirebase(lojaId)
+      .then((res) => {
+        if (!ativo) return;
+        if (res.autenticado && res.sessao) {
+          setSessaoNuvem(res.sessao);
+          void carregarOuSubirLojaNuvem(res.sessao);
+        } else {
+          setSessaoNuvem(null);
+          setStatusNuvem('offline');
+        }
+      })
+      .catch(() => {
+        if (ativo) setStatusNuvem('offline');
+      });
+    return () => {
+      ativo = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!sessaoNuvem || !cloudSyncAtivo() || hidratandoNuvemRef.current) return;
+    const timer = window.setTimeout(() => {
+      void sincronizarEstadoAtualNuvem(sessaoNuvem.lojaId);
+    }, 1400);
+    return () => window.clearTimeout(timer);
+  }, [
+    sessaoNuvem,
+    config,
+    equipe,
+    clientes,
+    estoque,
+    ordens,
+    orcamentos,
+    vendas,
+    sessoesCaixa,
+    movimentacoesCaixa,
+    despesas,
+    logsAuditoria,
+  ]);
+
+  const mostrarToast = (msg: string) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 3200);
+  };
+
+  const abrirModalOs = (os: OrdemServico | null, abaIni: AbaOsModal = 'atendimento') => {
+    setOsEdicao(os);
+    setAbaOsModalInicial(abaIni);
+    setModalOsAberto(true);
+  };
+
+  const abrirCentralRelatorios = (aba: AbaCentralRelatorios = 'faturamento') => {
+    setMenuAtivo(false);
+    setAbaRelatoriosInicial(aba);
+    setModalRelatoriosVisivel(true);
+  };
+
+  const registrarLog = (acao: string, detalhes: string) => {
+    setLogsAuditoria((prev) => [
+      {
+        id: gerarIdLocal('log'),
+        operadorId: membroAtivo.id,
+        operadorNome: membroAtivo.nome,
+        acao,
+        detalhes,
+        dataHora: obterDataHoraBr(),
+      },
+      ...prev.slice(0, 199),
+    ]);
+  };
+
+  const sessaoCaixaAtiva = useMemo(
+    () => sessoesCaixa.find((s) => s.status === 'aberto') || null,
+    [sessoesCaixa]
+  );
+
+  const hoje = obterDataLocalISO();
+  const pecasBaixasCount = useMemo(
+    () =>
+      estoque.filter(
+        (e) => e.ativo !== false && !e.estoqueIlimitado && e.quantidade <= e.estoqueMinimo
+      ).length,
+    [estoque]
+  );
+  const osAbertasCount = useMemo(
+    () => ordens.filter((o) => o.status !== 'entregue' && o.status !== 'sem_conserto').length,
+    [ordens]
+  );
+  const orcamentosAbertosCount = useMemo(
+    () => orcamentos.filter((o) => o.status === 'aberto' || o.status === 'aprovado').length,
+    [orcamentos]
+  );
+  const agendaPendenciasCount = useMemo(
+    () => ordens.filter((o) => isOsAtrasada(o, hoje) || o.status === 'aguardando_peca').length,
+    [ordens, hoje]
+  );
+  const totalNotificacoes = useMemo(() => {
+    const atrasadas = ordens.filter((o) => isOsAtrasada(o, hoje)).length;
+    const prontas = ordens.filter((o) => o.status === 'pronto').length;
+    const aguardandoPeca = ordens.filter((o) => o.status === 'aguardando_peca').length;
+    return atrasadas + prontas + aguardandoPeca + pecasBaixasCount;
+  }, [ordens, pecasBaixasCount, hoje]);
+
+  const totalItensCarrinho = useMemo(
+    () => carrinho.reduce((acc, it) => acc + it.quantidade, 0),
+    [carrinho]
+  );
+
+  const despesasPendentesCount = useMemo(
+    () => despesas.filter((d) => !d.pago).length,
+    [despesas]
+  );
+
+  const resumoEstoque = useMemo(() => {
+    const ativos = estoque.filter((e) => e.ativo !== false);
+    const fisicos = ativos.filter((e) => !e.estoqueIlimitado);
+    const custoTotal = fisicos.reduce(
+      (acc, it) => acc + (Number(it.precoCusto) || 0) * it.quantidade,
+      0
+    );
+    const vendaTotal = fisicos.reduce(
+      (acc, it) => acc + (Number(it.precoVenda) || 0) * it.quantidade,
+      0
+    );
+    return {
+      totalItens: ativos.length,
+      criticos: fisicos.filter((e) => e.quantidade <= e.estoqueMinimo).length,
+      custoTotal,
+      vendaTotal,
+    };
+  }, [estoque]);
+
+  const contagemTiposEstoque = useMemo(() => {
+    const ativos = estoque.filter((e) => e.ativo !== false);
+    return {
+      todos: ativos.length,
+      peca: ativos.filter((e) => e.tipo === 'peca').length,
+      acessorio: ativos.filter((e) => e.tipo === 'acessorio').length,
+      servico: ativos.filter((e) => e.tipo === 'servico').length,
+    };
+  }, [estoque]);
+
+  // Leitor de Código de Barras USB (Keyboard Wedge)
+  useEffect(() => {
+    let buffer = '';
+    let ultimoTempo = 0;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const ehInput =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if (ehInput) return;
+
+      if (e.key === 'F2') {
+        e.preventDefault();
+        abrirModalOs(null, 'atendimento');
+        return;
+      }
+      if (e.key === 'F4') {
+        e.preventDefault();
+        setAbaPrincipal('pdv');
+        return;
+      }
+      if (e.key === 'F8') {
+        e.preventDefault();
+        setAbaPrincipal('orcamentos');
+        return;
+      }
+
+      const agora = Date.now();
+      if (agora - ultimoTempo > 90) {
+        buffer = '';
+      }
+      ultimoTempo = agora;
+
+      if (e.key === 'Enter') {
+        const codigo = buffer.trim();
+        buffer = '';
+        if (codigo.length >= 3) {
+          const encontrado = estoque.find(
+            (it) => it.codigo.toLowerCase() === codigo.toLowerCase() && it.ativo !== false
+          );
+          if (encontrado) {
+            adicionarAoCarrinho(encontrado, 1);
+            setAbaPrincipal('pdv');
+          } else {
+            const osNum = Number(codigo.replace(/\D/g, ''));
+            const osAchada = osNum ? ordens.find((o) => o.numero === osNum) : undefined;
+            if (osAchada) {
+              abrirModalOs(osAchada, 'atendimento');
+            }
+          }
+        }
+        return;
+      }
+
+      if (e.key.length === 1) {
+        buffer += e.key;
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [estoque, ordens]);
+
+  // Estoque filtrado
+  const estoqueFiltrado = useMemo(() => {
+    const termo = busca.trim().toLowerCase();
+    return estoque
+      .filter((it) => {
+        if (it.ativo === false) return false;
+        if (filtroTipoEstoque !== 'todos' && it.tipo !== filtroTipoEstoque) return false;
+        if (filtroCategoriaEstoque !== 'todas' && it.categoria !== filtroCategoriaEstoque) {
+          return false;
+        }
+        if (apenasEstoqueBaixo && (it.estoqueIlimitado || it.quantidade > it.estoqueMinimo)) {
+          return false;
+        }
+        if (!termo) return true;
+        return [
+          it.codigo,
+          it.nome,
+          it.marca || '',
+          it.modeloCompativel || '',
+          it.localizacao || '',
+          it.categoria,
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(termo);
+      })
+      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  }, [estoque, busca, filtroTipoEstoque, filtroCategoriaEstoque, apenasEstoqueBaixo]);
+
+  const estoquePdvFiltrado = useMemo(() => {
+    const termo = busca.trim().toLowerCase();
+    return estoque
+      .filter((it) => {
+        if (it.ativo === false) return false;
+        if (filtroTipoEstoque !== 'todos' && it.tipo !== filtroTipoEstoque) return false;
+        if (!termo) return true;
+        return [
+          it.codigo,
+          it.nome,
+          it.marca || '',
+          it.modeloCompativel || '',
+          it.localizacao || '',
+          it.categoria,
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(termo);
+      })
+      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  }, [estoque, busca, filtroTipoEstoque]);
+
+  // Handlers de Cliente
+  const handleSalvarCliente = (cli: Cliente) => {
+    setClientes((prev) => {
+      const existe = prev.some((c) => c.id === cli.id);
+      return existe ? prev.map((c) => (c.id === cli.id ? cli : c)) : [cli, ...prev];
+    });
+    mostrarToast(`Cliente "${cli.nome}" salvo.`);
+  };
+
+  const handleSalvarClienteRapido = (dados: {
+    nome: string;
+    telefone: string;
+    cpfOuCnpj?: string;
+  }): Cliente => {
+    const novo: Cliente = {
+      id: gerarIdLocal('cli'),
+      nome: dados.nome,
+      telefone: dados.telefone,
+      cpfOuCnpj: dados.cpfOuCnpj || undefined,
+      saldoDevedorTotal: 0,
+      compras: [],
+      pagamentos: [],
+      dataCadastro: obterDataLocalISO(),
+      ativo: true,
+    };
+    setClientes((prev) => [novo, ...prev]);
+    return novo;
+  };
+
+  // Handlers de Estoque
+  const handleSalvarItemEstoque = (item: ItemEstoque) => {
+    setEstoque((prev) => {
+      const existe = prev.some((e) => e.id === item.id);
+      return existe ? prev.map((e) => (e.id === item.id ? item : e)) : [item, ...prev];
+    });
+    setModalCadastroItem(false);
+    setItemEstoqueEdicao(null);
+    tocarSomSucesso(config.somAtivo);
+    mostrarToast(`Item "${item.nome}" salvo no estoque.`);
+  };
+
+  const handleExcluirItemEstoque = (id: string) => {
+    if (!window.confirm('Deseja excluir este item do estoque?')) return;
+    setEstoque((prev) => prev.filter((e) => e.id !== id));
+    setModalCadastroItem(false);
+    setItemEstoqueEdicao(null);
+    mostrarToast('Item removido do estoque.');
+  };
+
+  const handleConfirmarReposicaoLote = (
+    entradas: EntradaReposicaoEstoque[],
+    fornecedorGeral: string
+  ) => {
+    setEstoque((prev) => aplicarEntradaLoteEstoque(prev, entradas));
+    setModalReposicaoVisivel(false);
+    tocarSomSucesso(config.somAtivo);
+    registrarLog(
+      'ENTRADA_ESTOQUE_LOTE',
+      `${entradas.length} item(ns) repostos${fornecedorGeral ? ` (${fornecedorGeral})` : ''}`
+    );
+    mostrarToast(`Entrada de ${entradas.length} item(ns) registrada no estoque!`);
+  };
+
+  // Handlers de OS
+  const handleSalvarOs = (osFinal: OrdemServico, deveBaixarPecas: boolean) => {
+    const osAnterior = ordens.find((o) => o.id === osFinal.id);
+    const { estoqueAtualizado, itensAtualizados } = aplicarDeltaEstoqueOs(
+      estoque,
+      osAnterior?.itens || [],
+      osFinal.itens,
+      deveBaixarPecas
+    );
+
+    const osComItensAtualizados: OrdemServico = {
+      ...osFinal,
+      itens: itensAtualizados,
+    };
+
+    setEstoque(estoqueAtualizado);
+    setOrdens((prev) => {
+      const existe = prev.some((o) => o.id === osComItensAtualizados.id);
+      return existe
+        ? prev.map((o) => (o.id === osComItensAtualizados.id ? osComItensAtualizados : o))
+        : [osComItensAtualizados, ...prev];
+    });
+
+    if (!osAnterior) {
+      setConfig((prev) => ({
+        ...prev,
+        proximoNumeroOs: Math.max(prev.proximoNumeroOs + 1, osComItensAtualizados.numero + 1),
+      }));
+    }
+
+    setModalOsAberto(false);
+    setOsEdicao(null);
+    tocarSomSucesso(config.somAtivo);
+    registrarLog(
+      'OS_SALVA',
+      `${formatarNumeroOs(osComItensAtualizados.numero)} (${osComItensAtualizados.clienteNome})`
+    );
+    mostrarToast(`${formatarNumeroOs(osComItensAtualizados.numero)} salva com sucesso!`);
+  };
+
+  const handleAbrirRetornoGarantia = (osOrigem: OrdemServico) => {
+    const novaOsRetorno = criarOsRetornoGarantia(
+      osOrigem,
+      config.proximoNumeroOs,
+      membroAtivo.nome
+    );
+    setOrdens((prev) => [novaOsRetorno, ...prev]);
+    setConfig((prev) => ({ ...prev, proximoNumeroOs: prev.proximoNumeroOs + 1 }));
+    abrirModalOs(novaOsRetorno, 'atendimento');
+    setAbaPrincipal('os');
+    mostrarToast(
+      `Retorno de garantia ${formatarNumeroOs(novaOsRetorno.numero)} aberto!`
+    );
+  };
+
+  const handleMudarStatusOs = (osId: string, novoStatus: StatusOrdemServico) => {
+    const alvo = ordens.find((o) => o.id === osId);
+    if (!alvo) return;
+    const deveBaixar =
+      novoStatus === 'aprovado' ||
+      novoStatus === 'em_reparo' ||
+      novoStatus === 'pronto' ||
+      novoStatus === 'entregue';
+
+    const { estoqueAtualizado, itensAtualizados } = aplicarDeltaEstoqueOs(
+      estoque,
+      alvo.itens,
+      alvo.itens,
+      novoStatus === 'sem_conserto' ? false : deveBaixar
+    );
+
+    const atualizada: OrdemServico = {
+      ...alvo,
+      status: novoStatus,
+      itens: itensAtualizados,
+      dataConclusao:
+        novoStatus === 'pronto' && !alvo.dataConclusao
+          ? obterDataLocalISO()
+          : alvo.dataConclusao,
+      historico: [
+        ...alvo.historico,
+        {
+          id: gerarIdLocal('ev'),
+          dataHora: obterDataHoraBr(),
+          usuario: membroAtivo.nome,
+          statusAnterior: alvo.status,
+          statusNovo: novoStatus,
+          descricao: `Status alterado para "${STATUS_OS_META[novoStatus].label}"`,
+        },
+      ],
+    };
+
+    setEstoque(estoqueAtualizado);
+    setOrdens((prev) => prev.map((o) => (o.id === osId ? atualizada : o)));
+    tocarBeep(config.somAtivo);
+    mostrarToast(`${formatarNumeroOs(alvo.numero)} → ${STATUS_OS_META[novoStatus].label}`);
+  };
+
+  const handlePecaChegou = (os: OrdemServico) => {
+    const atualizada: OrdemServico = {
+      ...os,
+      status: 'em_reparo',
+      historico: [
+        ...os.historico,
+        {
+          id: gerarIdLocal('ev'),
+          dataHora: obterDataHoraBr(),
+          usuario: membroAtivo.nome,
+          statusAnterior: os.status,
+          statusNovo: 'em_reparo',
+          descricao: `Peça encomendada (${os.pecaEncomendada?.descricao || 'peça'}) chegou — encaminhada para bancada`,
+        },
+      ],
+    };
+    const { estoqueAtualizado, itensAtualizados } = aplicarDeltaEstoqueOs(
+      estoque,
+      os.itens,
+      os.itens,
+      true
+    );
+    setEstoque(estoqueAtualizado);
+    setOrdens((prev) =>
+      prev.map((o) => (o.id === os.id ? { ...atualizada, itens: itensAtualizados } : o))
+    );
+    tocarSomSucesso(config.somAtivo);
+    mostrarToast(`${formatarNumeroOs(os.numero)}: peça chegou e foi para bancada!`);
+  };
+
+  // Orçamentos Rápidos
+  const handleSalvarOrcamento = (orc: OrcamentoRapido) => {
+    let ehNovo = false;
+    setOrcamentos((prev) => {
+      const existe = prev.some((o) => o.id === orc.id);
+      ehNovo = !existe;
+      return existe ? prev.map((o) => (o.id === orc.id ? orc : o)) : [orc, ...prev];
+    });
+    if (ehNovo) {
+      setConfig((prev) => ({
+        ...prev,
+        proximoNumeroOrcamento: Math.max(
+          (prev.proximoNumeroOrcamento || 1) + 1,
+          orc.numero + 1
+        ),
+      }));
+    }
+    tocarSomSucesso(config.somAtivo);
+    mostrarToast(`Orçamento ${formatarNumeroOrcamento(orc.numero)} salvo.`);
+  };
+
+  const handleExcluirOrcamento = (id: string) => {
+    setOrcamentos((prev) => prev.filter((o) => o.id !== id));
+    mostrarToast('Orçamento removido.');
+  };
+
+  const handleConverterOrcamentoEmOs = (orc: OrcamentoRapido) => {
+    const cliExistente = orc.clienteId
+      ? clientes.find((c) => c.id === orc.clienteId)
+      : clientes.find(
+          (c) => c.nome.trim().toLowerCase() === orc.clienteNome.trim().toLowerCase()
+        );
+    const clienteFinal =
+      cliExistente ||
+      handleSalvarClienteRapido({
+        nome: orc.clienteNome,
+        telefone: orc.clienteTelefone,
+      });
+
+    const numeroOs = config.proximoNumeroOs;
+    const novaOsBruta = converterOrcamentoEmOs(orc, numeroOs, clienteFinal, membroAtivo.nome);
+    const { estoqueAtualizado, itensAtualizados } = aplicarDeltaEstoqueOs(
+      estoque,
+      [],
+      novaOsBruta.itens,
+      true
+    );
+    const novaOs: OrdemServico = { ...novaOsBruta, itens: itensAtualizados };
+
+    setEstoque(estoqueAtualizado);
+    setOrdens((prev) => [novaOs, ...prev]);
+    setConfig((prev) => ({ ...prev, proximoNumeroOs: numeroOs + 1 }));
+    setOrcamentos((prev) =>
+      prev.map((o) =>
+        o.id === orc.id
+          ? {
+              ...o,
+              status: 'convertido',
+              osConvertidaId: novaOs.id,
+              osConvertidaNumero: novaOs.numero,
+            }
+          : o
+      )
+    );
+    registrarLog(
+      'ORCAMENTO_CONVERTIDO_OS',
+      `${formatarNumeroOrcamento(orc.numero)} → ${formatarNumeroOs(novaOs.numero)}`
+    );
+    tocarSomSucesso(config.somAtivo);
+    setAbaPrincipal('os');
+    abrirModalOs(novaOs, 'atendimento');
+    mostrarToast(
+      `Orçamento aprovado! ${formatarNumeroOs(novaOs.numero)} aberta para ${clienteFinal.nome}.`
+    );
+  };
+
+  const lancarFiadoCliente = (clienteId: string, venda: Venda) => {
+    const compra: CompraFiado = {
+      id: gerarIdLocal('fiado'),
+      vendaId: venda.id,
+      osNumero: venda.osNumero,
+      data: venda.data,
+      hora: venda.hora,
+      timestamp: venda.timestamp,
+      valorTotal: venda.valorTotal,
+      valorPago: 0,
+      saldoRestante: venda.valorTotal,
+      itens: venda.itens.map((i) => ({
+        codigo: i.codigo,
+        nome: i.nome,
+        quantidade: i.quantidade,
+        preco_unitario: i.preco_unitario,
+        subtotal: i.subtotal,
+      })),
+      operadorNome: venda.operadorNome,
+      status: 'pendente',
+    };
+
+    setClientes((prev) =>
+      prev.map((c) =>
+        c.id === clienteId
+          ? {
+              ...c,
+              saldoDevedorTotal: Number((c.saldoDevedorTotal + venda.valorTotal).toFixed(2)),
+              compras: [compra, ...c.compras],
+            }
+          : c
+      )
+    );
+  };
+
+  const handleConfirmarFinalizacaoOs = (dados: {
+    os: OrdemServico;
+    formaPagamento: FormaPagamento;
+    valorRecebido?: number;
+    troco?: number;
+    garantiaDias: number;
+    cpfNaNota?: string;
+    assinaturaEntregaBase64?: string;
+    imprimirDepois: boolean;
+  }) => {
+    const {
+      os,
+      formaPagamento,
+      valorRecebido,
+      troco,
+      garantiaDias,
+      cpfNaNota,
+      assinaturaEntregaBase64,
+      imprimirDepois,
+    } = dados;
+
+    const { estoqueAtualizado, itensAtualizados } = aplicarDeltaEstoqueOs(
+      estoque,
+      os.itens,
+      os.itens,
+      true
+    );
+
+    const hojeIso = obterDataLocalISO();
+    const horaAgora = obterHoraLocalHHMM();
+    const garantiaAte = adicionarDiasIso(hojeIso, garantiaDias);
+    const numVenda = config.proximoNumeroVenda;
+
+    const itensVenda: VendaItem[] =
+      itensAtualizados.length > 0
+        ? itensAtualizados.map((it) => ({
+            estoqueItemId: it.estoqueItemId,
+            codigo: it.codigo || 'OS',
+            nome: it.nome,
+            tipo: it.tipo,
+            quantidade: it.quantidade,
+            preco_unitario: it.precoUnitario,
+            preco_custo: it.precoCusto,
+            subtotal: it.subtotal,
+          }))
+        : [
+            {
+              codigo: formatarNumeroOs(os.numero),
+              nome: `Serviço OS (${os.aparelho.marca} ${os.aparelho.modelo})`,
+              tipo: 'servico',
+              quantidade: 1,
+              preco_unitario: os.valorTotal,
+              preco_custo: 0,
+              subtotal: os.valorTotal,
+            },
+          ];
+
+    const vendaGerada: Venda = {
+      id: gerarIdLocal('vnd'),
+      numeroVenda: numVenda,
+      origem: 'os',
+      osId: os.id,
+      osNumero: os.numero,
+      data: hojeIso,
+      hora: horaAgora,
+      timestamp: Date.now(),
+      operadorId: membroAtivo.id,
+      operadorNome: membroAtivo.nome,
+      clienteId: os.clienteId,
+      clienteNome: os.clienteNome,
+      itens: itensVenda,
+      subtotal: Number((os.valorPecas + os.valorServicos).toFixed(2)),
+      desconto: os.desconto,
+      valorTotal: os.valorTotal,
+      formaPagamento,
+      valorRecebido,
+      troco,
+      cpfNaNota,
+      status: 'concluida',
+    };
+
+    const osFinalizada: OrdemServico = {
+      ...os,
+      status: 'entregue',
+      itens: itensAtualizados,
+      garantiaDias,
+      garantiaAte,
+      dataConclusao: os.dataConclusao || hojeIso,
+      dataEntrega: hojeIso,
+      horaEntrega: horaAgora,
+      formaPagamento,
+      vendaIdGerada: vendaGerada.id,
+      pago: formaPagamento !== 'fiado',
+      assinaturaEntregaBase64: assinaturaEntregaBase64 || os.assinaturaEntregaBase64,
+      historico: [
+        ...os.historico,
+        {
+          id: gerarIdLocal('ev'),
+          dataHora: obterDataHoraBr(),
+          usuario: membroAtivo.nome,
+          statusAnterior: os.status,
+          statusNovo: 'entregue',
+          descricao: `OS finalizada e entregue (${formaPagamento.toUpperCase()}) • Garantia ${garantiaDias} dias`,
+        },
+      ],
+    };
+
+    setEstoque(estoqueAtualizado);
+    setOrdens((prev) => prev.map((o) => (o.id === os.id ? osFinalizada : o)));
+    setVendas((prev) => [vendaGerada, ...prev]);
+    setConfig((prev) => ({ ...prev, proximoNumeroVenda: prev.proximoNumeroVenda + 1 }));
+
+    if (formaPagamento === 'fiado' && os.clienteId) {
+      lancarFiadoCliente(os.clienteId, { ...vendaGerada, valorTotal: os.valorRestante });
+    }
+
+    setOsParaFinalizar(null);
+    tocarSomSucesso(config.somAtivo);
+    registrarLog(
+      'OS_ENTREGUE',
+      `${formatarNumeroOs(os.numero)} entregue por ${formatarMoeda(os.valorTotal)}`
+    );
+    mostrarToast(`${formatarNumeroOs(os.numero)} finalizada e entregue!`);
+
+    if (imprimirDepois) {
+      setOsParaImprimir(osFinalizada);
+    }
+  };
+
+  // Carrinho Balcão
+  const adicionarAoCarrinho = (prod: ItemEstoque, qtd = 1) => {
+    if (!prod.estoqueIlimitado && prod.quantidade <= 0 && !config.permitirVendaSemEstoque) {
+      tocarSomAlerta(config.somAtivo);
+      mostrarToast(`Estoque zerado para "${prod.nome}".`);
+      return;
+    }
+
+    setCarrinho((prev) => {
+      const idx = prev.findIndex((c) => c.estoqueItemId === prod.id);
+      if (idx >= 0) {
+        const atual = prev[idx];
+        const novaQtd = atual.quantidade + qtd;
+        if (
+          !prod.estoqueIlimitado &&
+          !config.permitirVendaSemEstoque &&
+          novaQtd > prod.quantidade
+        ) {
+          tocarSomAlerta(config.somAtivo);
+          mostrarToast(`Disponível em estoque: ${prod.quantidade} un.`);
+          return prev;
+        }
+        const copia = [...prev];
+        copia[idx] = {
+          ...atual,
+          quantidade: novaQtd,
+          subtotal: Number((novaQtd * atual.preco_unitario).toFixed(2)),
+        };
+        return copia;
+      }
+
+      return [
+        ...prev,
+        {
+          id: gerarIdLocal('car'),
+          estoqueItemId: prod.id,
+          codigo: prod.codigo,
+          nome: prod.nome,
+          tipo: prod.tipo,
+          marca: prod.marca,
+          modeloCompativel: prod.modeloCompativel,
+          quantidade: qtd,
+          preco_unitario: prod.precoVenda,
+          preco_custo: prod.precoCusto,
+          subtotal: Number((qtd * prod.precoVenda).toFixed(2)),
+          foto: prod.foto,
+          estoqueDisponivel: prod.quantidade,
+          estoqueIlimitado: prod.estoqueIlimitado,
+        },
+      ];
+    });
+    tocarBeep(config.somAtivo);
+  };
+
+  const handleFinalizarVendaBalcao = (dados: {
+    formaPagamento: FormaPagamento;
+    clienteId?: string;
+    desconto: number;
+    valorRecebido?: number;
+    troco?: number;
+  }): boolean => {
+    if (carrinho.length === 0) return false;
+    if (dados.formaPagamento === 'fiado' && !dados.clienteId) {
+      mostrarToast('Selecione um cliente para lançar venda no Fiado.');
+      return false;
+    }
+
+    const subtotal = Number(carrinho.reduce((acc, it) => acc + it.subtotal, 0).toFixed(2));
+    const desconto = Number(Math.min(subtotal, Math.max(0, dados.desconto)).toFixed(2));
+    const valorTotal = Number(Math.max(0, subtotal - desconto).toFixed(2));
+
+    const hojeIso = obterDataLocalISO();
+    setEstoque((prev) =>
+      prev.map((item) => {
+        if (item.estoqueIlimitado) return item;
+        const noCar = carrinho.find((c) => c.estoqueItemId === item.id);
+        if (!noCar) return item;
+        return {
+          ...item,
+          quantidade: Math.max(0, Number((item.quantidade - noCar.quantidade).toFixed(3))),
+          atualizadoEm: hojeIso,
+        };
+      })
+    );
+
+    const cli = dados.clienteId ? clientes.find((c) => c.id === dados.clienteId) : undefined;
+    const novaVenda: Venda = {
+      id: gerarIdLocal('vnd'),
+      numeroVenda: config.proximoNumeroVenda,
+      origem: 'balcao',
+      data: hojeIso,
+      hora: obterHoraLocalHHMM(),
+      timestamp: Date.now(),
+      operadorId: membroAtivo.id,
+      operadorNome: membroAtivo.nome,
+      clienteId: cli?.id,
+      clienteNome: cli?.nome || 'Consumidor Balcão',
+      itens: carrinho.map((c) => ({
+        estoqueItemId: c.estoqueItemId,
+        codigo: c.codigo,
+        nome: c.nome,
+        tipo: c.tipo,
+        quantidade: c.quantidade,
+        preco_unitario: c.preco_unitario,
+        preco_custo: c.preco_custo,
+        subtotal: c.subtotal,
+      })),
+      subtotal,
+      desconto,
+      valorTotal,
+      formaPagamento: dados.formaPagamento,
+      valorRecebido: dados.valorRecebido,
+      troco: dados.troco,
+      status: 'concluida',
+    };
+
+    setVendas((prev) => [novaVenda, ...prev]);
+    setConfig((prev) => ({ ...prev, proximoNumeroVenda: prev.proximoNumeroVenda + 1 }));
+
+    if (dados.formaPagamento === 'fiado' && cli) {
+      lancarFiadoCliente(cli.id, novaVenda);
+    }
+
+    setCarrinho([]);
+    setModalCarrinhoMobile(false);
+    setCupomVendaAtual({ venda: novaVenda, telefone: cli?.telefone });
+    tocarSomSucesso(config.somAtivo);
+    registrarLog('VENDA_BALCAO', `Venda #${novaVenda.numeroVenda} (${formatarMoeda(valorTotal)})`);
+    return true;
+  };
+
+  const handleEstornarVenda = (vendaId: string, motivo: string) => {
+    const venda = vendas.find((v) => v.id === vendaId);
+    if (!venda || venda.status === 'estornada') return;
+
+    if (venda.origem === 'balcao') {
+      setEstoque((prev) =>
+        prev.map((item) => {
+          if (item.estoqueIlimitado) return item;
+          const itVenda = venda.itens.find((iv) => iv.estoqueItemId === item.id);
+          if (!itVenda) return item;
+          return {
+            ...item,
+            quantidade: Number((item.quantidade + itVenda.quantidade).toFixed(3)),
+            atualizadoEm: obterDataLocalISO(),
+          };
+        })
+      );
+    }
+
+    setVendas((prev) =>
+      prev.map((v) =>
+        v.id === vendaId
+          ? {
+              ...v,
+              status: 'estornada',
+              dataEstorno: obterDataHoraBr(),
+              operadorEstornoNome: membroAtivo.nome,
+              motivoEstorno: motivo,
+            }
+          : v
+      )
+    );
+    mostrarToast('Venda estornada e estoque ajustado.');
+  };
+
+  // Caixa
+  const handleAbrirCaixa = (valorInicial: number) => {
+    const novaSessao: SessaoCaixaTurno = {
+      id: gerarIdLocal('cx'),
+      operadorId: membroAtivo.id,
+      operadorNome: membroAtivo.nome,
+      dataAbertura: obterDataLocalISO(),
+      horaAbertura: obterHoraLocalHHMM(),
+      timestampAbertura: Date.now(),
+      status: 'aberto',
+      valorInicialSuprimento: valorInicial,
+    };
+    setSessoesCaixa((prev) => [novaSessao, ...prev]);
+    tocarSomSucesso(config.somAtivo);
+    mostrarToast(`Caixa aberto com ${formatarMoeda(valorInicial)}.`);
+  };
+
+  const handleRegistrarMovimentacaoCaixa = (
+    tipo: 'sangria' | 'suprimento',
+    valor: number,
+    descricao: string
+  ) => {
+    if (!sessaoCaixaAtiva) return;
+    setMovimentacoesCaixa((prev) => [
+      {
+        id: gerarIdLocal('mov'),
+        sessaoId: sessaoCaixaAtiva.id,
+        tipo,
+        valor,
+        descricao,
+        operadorId: membroAtivo.id,
+        operadorNome: membroAtivo.nome,
+        dataHora: obterDataHoraBr(),
+      },
+      ...prev,
+    ]);
+    mostrarToast(
+      `${tipo === 'sangria' ? 'Sangria' : 'Suprimento'} de ${formatarMoeda(valor)} registrado.`
+    );
+  };
+
+  const handleFecharCaixa = (dados: {
+    dinheiroInformado: number;
+    cartaoInformado: number;
+    pixInformado: number;
+    observacoes: string;
+  }) => {
+    if (!sessaoCaixaAtiva) return;
+    const vendasTurno = vendas.filter(
+      (v) => v.status === 'concluida' && v.timestamp >= sessaoCaixaAtiva.timestampAbertura
+    );
+    const movsTurno = movimentacoesCaixa.filter((m) => m.sessaoId === sessaoCaixaAtiva.id);
+    const sup = movsTurno.filter((m) => m.tipo === 'suprimento').reduce((a, b) => a + b.valor, 0);
+    const sang = movsTurno.filter((m) => m.tipo === 'sangria').reduce((a, b) => a + b.valor, 0);
+
+    const dinEsp =
+      sessaoCaixaAtiva.valorInicialSuprimento +
+      vendasTurno.filter((v) => v.formaPagamento === 'dinheiro').reduce((a, b) => a + b.valorTotal, 0) +
+      sup -
+      sang;
+    const cartEsp = vendasTurno
+      .filter((v) => v.formaPagamento === 'cartao_credito' || v.formaPagamento === 'cartao_debito')
+      .reduce((a, b) => a + b.valorTotal, 0);
+    const pixEsp = vendasTurno
+      .filter((v) => v.formaPagamento === 'pix')
+      .reduce((a, b) => a + b.valorTotal, 0);
+    const totalVendas = vendasTurno.reduce((a, b) => a + b.valorTotal, 0);
+
+    const informadoTotal = dados.dinheiroInformado + dados.cartaoInformado + dados.pixInformado;
+    const esperadoTotal = dinEsp + cartEsp + pixEsp;
+
+    setSessoesCaixa((prev) =>
+      prev.map((s) =>
+        s.id === sessaoCaixaAtiva.id
+          ? {
+              ...s,
+              status: 'fechado',
+              dataFechamento: obterDataLocalISO(),
+              horaFechamento: obterHoraLocalHHMM(),
+              timestampFechamento: Date.now(),
+              valorDinheiroInformado: dados.dinheiroInformado,
+              valorCartaoInformado: dados.cartaoInformado,
+              valorPixInformado: dados.pixInformado,
+              valorTotalInformado: informadoTotal,
+              valorDinheiroEsperado: dinEsp,
+              valorCartaoEsperado: cartEsp,
+              valorPixEsperado: pixEsp,
+              valorTotalVendasTurno: totalVendas,
+              valorTotalEsperadoGeral: esperadoTotal,
+              diferencaTotalGeral: Number((informadoTotal - esperadoTotal).toFixed(2)),
+              observacoesFechamento: dados.observacoes,
+            }
+          : s
+      )
+    );
+    setModalCaixaVisivel(false);
+    tocarSomSucesso(config.somAtivo);
+    mostrarToast('Turno de caixa fechado com sucesso!');
+  };
+
+  const handleReceberPagamentoFiado = (
+    clienteId: string,
+    valor: number,
+    formaPagamento: 'dinheiro' | 'pix' | 'cartao_debito' | 'cartao_credito',
+    observacao?: string
+  ) => {
+    setClientes((prev) =>
+      prev.map((c) => {
+        if (c.id !== clienteId) return c;
+        const abatido = Math.min(c.saldoDevedorTotal, valor);
+        const novoSaldo = Number(Math.max(0, c.saldoDevedorTotal - abatido).toFixed(2));
+        return {
+          ...c,
+          saldoDevedorTotal: novoSaldo,
+          pagamentos: [
+            {
+              id: gerarIdLocal('pgto'),
+              data: obterDataLocalISO(),
+              hora: obterHoraLocalHHMM(),
+              timestamp: Date.now(),
+              valorPago: abatido,
+              formaPagamento,
+              operadorNome: membroAtivo.nome,
+              saldoAnterior: c.saldoDevedorTotal,
+              saldoRestante: novoSaldo,
+              observacao,
+            },
+            ...c.pagamentos,
+          ],
+        };
+      })
+    );
+    if (formaPagamento === 'dinheiro' && sessaoCaixaAtiva) {
+      handleRegistrarMovimentacaoCaixa('suprimento', valor, 'Recebimento de Fiado em Dinheiro');
+    }
+    tocarSomSucesso(config.somAtivo);
+    mostrarToast(`Recebimento de ${formatarMoeda(valor)} registrado.`);
+  };
+
+  // Backup / Restauração
+  const handleExportarBackup = async () => {
+    const backup = await exportarBackupCompleto({
+      config,
+      equipe,
+      clientes,
+      estoque,
+      ordens,
+      orcamentos,
+      vendas,
+      sessoesCaixa,
+      movimentacoesCaixa,
+      despesas,
+      logsAuditoria,
+    });
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `backup_assistencia_${obterDataLocalISO()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    mostrarToast('Backup JSON baixado com sucesso!');
+  };
+
+  const handleImportarBackup = async (file: File) => {
+    try {
+      const texto = await file.text();
+      const parsed = JSON.parse(texto);
+      if (!validarEstruturaBackup(parsed)) {
+        alert('Arquivo de backup inválido ou incompatível com este aplicativo.');
+        return;
+      }
+      const restaurado = await restaurarBackupCompleto(parsed);
+      setConfig(restaurado.config);
+      setEquipe(restaurado.equipe);
+      setClientes(restaurado.clientes);
+      setEstoque(restaurado.estoque);
+      setOrdens(restaurado.ordens);
+      setOrcamentos(restaurado.orcamentos);
+      setVendas(restaurado.vendas);
+      setSessoesCaixa(restaurado.sessoesCaixa);
+      setMovimentacoesCaixa(restaurado.movimentacoesCaixa);
+      setDespesas(restaurado.despesas);
+      setLogsAuditoria(restaurado.logsAuditoria);
+      tocarSomSucesso(config.somAtivo);
+      mostrarToast('Backup restaurado com sucesso!');
+    } catch {
+      alert('Não foi possível ler o arquivo de backup.');
+    }
+  };
+
+  const handleLimparParaUsoLimpo = async () => {
+    const limpo = await limparParaUsoLimpo(config, equipe);
+    setConfig(limpo.config);
+    setEquipe(limpo.equipe);
+    setClientes([]);
+    setEstoque([]);
+    setOrdens([]);
+    setOrcamentos([]);
+    setVendas([]);
+    setSessoesCaixa([]);
+    setMovimentacoesCaixa([]);
+    setDespesas([]);
+    setLogsAuditoria([]);
+    setCarrinho([]);
+    mostrarToast('Banco local limpo. Sistema pronto para seus dados reais!');
+  };
+
+  const metaTopo = TITULOS_ABAS[abaPrincipal];
+
+  return (
+    <>
+      <div className="app-shell">
+        {menuAtivo && (
+          <div
+            className="nav-rail-overlay"
+            onClick={() => setMenuAtivo(false)}
+          />
+        )}
+
+        {/* MENU LATERAL RETRÁTIL (ABRE / RECUA EM DESKTOP E MOBILE) */}
+        <aside className={`nav-rail ${menuAtivo ? 'ativo' : ''}`}>
+          {/* Identidade da Assistência */}
+          <div className="px-4 py-4 border-b border-white/10 flex items-center justify-between gap-2.5 shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 overflow-hidden ${
+                  config.logoBase64
+                    ? 'bg-white p-0.5'
+                    : 'bg-sky-500/20 border border-sky-400/30 text-sky-400'
+                }`}
+              >
+                {config.logoBase64 ? (
+                  <img
+                    src={config.logoBase64}
+                    alt={config.nome}
+                    className="w-full h-full object-contain rounded-lg"
+                  />
+                ) : (
+                  <Wrench size={18} strokeWidth={2.2} />
+                )}
+              </div>
+              <div className="min-w-0">
+                <div className="font-extrabold text-[13.5px] text-white truncate leading-tight">
+                  {config.nome}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuAtivo(false);
+                    setModalLoginVisivel(true);
+                  }}
+                  className="mt-0.5 inline-flex items-center gap-1.5 text-[10px] font-semibold text-emerald-300/90 hover:text-white cursor-pointer"
+                  title="Status da sincronização na nuvem (Firebase)"
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      statusNuvem === 'conectado'
+                        ? 'bg-emerald-400'
+                        : statusNuvem === 'sincronizando'
+                          ? 'bg-amber-400 animate-pulse'
+                          : statusNuvem === 'erro'
+                            ? 'bg-rose-400'
+                            : 'bg-sky-400'
+                    }`}
+                  />
+                  <span>
+                    {statusNuvem === 'conectado'
+                      ? 'Firebase Cloud • Online'
+                      : statusNuvem === 'sincronizando'
+                        ? 'Sincronizando nuvem...'
+                        : statusNuvem === 'erro'
+                          ? 'Reconectando • Local ativo'
+                          : 'Banco Local • Conectar'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setMenuAtivo(false)}
+              className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-slate-300 flex items-center justify-center cursor-pointer shrink-0"
+              title="Recuar menu"
+            >
+              <X size={16} />
+            </button>
+          </div>
+
+          {/* Navegação Principal */}
+          <nav className="flex-1 overflow-y-auto px-2.5 pb-3">
+            <div className="nav-section-label">Atendimento</div>
+            <div className="space-y-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setAbaPrincipal('dashboard');
+                  setMenuAtivo(false);
+                }}
+                className={`nav-btn ${abaPrincipal === 'dashboard' ? 'ativo' : ''}`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <LayoutDashboard size={16} className="shrink-0 opacity-85" />
+                  <span>Início</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAbaPrincipal('os');
+                  setMenuAtivo(false);
+                }}
+                className={`nav-btn ${abaPrincipal === 'os' ? 'ativo' : ''}`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Wrench size={16} className="shrink-0 opacity-85" />
+                  <span>Ordens de Serviço</span>
+                </span>
+                {osAbertasCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-sky-500/25 text-sky-200 text-[10px] font-extrabold">
+                    {osAbertasCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAbaPrincipal('orcamentos');
+                  setMenuAtivo(false);
+                }}
+                className={`nav-btn ${abaPrincipal === 'orcamentos' ? 'ativo' : ''}`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <ClipboardList size={16} className="shrink-0 opacity-85" />
+                  <span>Orçamentos Rápidos</span>
+                </span>
+                {orcamentosAbertosCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-amber-500/25 text-amber-200 text-[10px] font-extrabold">
+                    {orcamentosAbertosCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuAtivo(false);
+                  setModalAgendaVisivel(true);
+                }}
+                className="nav-btn"
+              >
+                <span className="flex items-center gap-2.5">
+                  <CalendarClock size={16} className="shrink-0 opacity-85" />
+                  <span>Agenda & Peças</span>
+                </span>
+                {agendaPendenciasCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-orange-500/25 text-orange-200 text-[10px] font-extrabold">
+                    {agendaPendenciasCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAbaPrincipal('pdv');
+                  setMenuAtivo(false);
+                }}
+                className={`nav-btn ${abaPrincipal === 'pdv' ? 'ativo' : ''}`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <ShoppingCart size={16} className="shrink-0 opacity-85" />
+                  <span>PDV Balcão</span>
+                </span>
+                {totalItensCarrinho > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/25 text-emerald-300 text-[10px] font-extrabold">
+                    {totalItensCarrinho}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAbaPrincipal('garantias');
+                  setMenuAtivo(false);
+                }}
+                className={`nav-btn ${abaPrincipal === 'garantias' ? 'ativo' : ''}`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <ShieldCheck size={16} className="shrink-0 opacity-85" />
+                  <span>Garantias</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAbaPrincipal('clientes');
+                  setMenuAtivo(false);
+                }}
+                className={`nav-btn ${abaPrincipal === 'clientes' ? 'ativo' : ''}`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Users size={16} className="shrink-0 opacity-85" />
+                  <span>Clientes</span>
+                </span>
+              </button>
+            </div>
+
+            <div className="nav-section-label mt-2">Estoque & Financeiro</div>
+            <div className="space-y-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setAbaPrincipal('estoque');
+                  setMenuAtivo(false);
+                }}
+                className={`nav-btn ${abaPrincipal === 'estoque' ? 'ativo' : ''}`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Package size={16} className="shrink-0 opacity-85" />
+                  <span>Estoque & Peças</span>
+                </span>
+                {pecasBaixasCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-amber-500/25 text-amber-300 text-[10px] font-extrabold">
+                    {pecasBaixasCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuAtivo(false);
+                  setModalCaixaVisivel(true);
+                }}
+                className="nav-btn"
+              >
+                <span className="flex items-center gap-2.5">
+                  <DollarSign size={16} className="shrink-0 opacity-85" />
+                  <span>Caixa / Turno</span>
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 text-[10px] font-bold ${
+                    sessaoCaixaAtiva ? 'text-emerald-300' : 'text-rose-300'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      sessaoCaixaAtiva ? 'bg-emerald-400' : 'bg-rose-400'
+                    }`}
+                  />
+                  <span>{sessaoCaixaAtiva ? 'Aberto' : 'Fechado'}</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuAtivo(false);
+                  setModalDespesasVisivel(true);
+                }}
+                className="nav-btn"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Receipt size={16} className="shrink-0 opacity-85" />
+                  <span>Despesas</span>
+                </span>
+                {despesasPendentesCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-rose-500/25 text-rose-300 text-[10px] font-extrabold">
+                    {despesasPendentesCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => abrirCentralRelatorios('faturamento')}
+                className="nav-btn"
+              >
+                <span className="flex items-center gap-2.5">
+                  <PieChart size={16} className="shrink-0 opacity-85" />
+                  <span>Relatórios</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuAtivo(false);
+                  setModalGraficosVisivel(true);
+                }}
+                className="nav-btn"
+              >
+                <span className="flex items-center gap-2.5">
+                  <TrendingUp size={16} className="shrink-0 opacity-85" />
+                  <span>Gráficos BI</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuAtivo(false);
+                  setModalEtiquetasVisivel(true);
+                }}
+                className="nav-btn"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Tag size={16} className="shrink-0 opacity-85" />
+                  <span>Etiquetas</span>
+                </span>
+              </button>
+            </div>
+          </nav>
+
+          {/* Rodapé Compacto do Menu Retrátil */}
+          <div className="p-2.5 border-t border-white/10 space-y-2 shrink-0 bg-slate-950/40">
+            <div className="grid grid-cols-3 gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuAtivo(false);
+                  setModalConfigVisivel(true);
+                }}
+                className="py-1.5 px-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white text-[10.5px] font-semibold flex flex-col items-center gap-1 cursor-pointer transition-colors"
+                title="Configurações, Logo, PIX & Equipe"
+              >
+                <Settings size={13} />
+                <span>Config.</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuAtivo(false);
+                  handleExportarBackup();
+                }}
+                className="py-1.5 px-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white text-[10.5px] font-semibold flex flex-col items-center gap-1 cursor-pointer transition-colors"
+                title="Baixar Backup JSON"
+              >
+                <Download size={13} />
+                <span>Backup</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuAtivo(false);
+                  setModalManualVisivel(true);
+                }}
+                className="py-1.5 px-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white text-[10.5px] font-semibold flex flex-col items-center gap-1 cursor-pointer transition-colors"
+                title="Manual Rápido"
+              >
+                <BookOpen size={13} />
+                <span>Manual</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMenuAtivo(false);
+                setModalLoginVisivel(true);
+              }}
+              className="w-full px-2.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-between gap-2 text-left cursor-pointer transition-colors"
+              title="Trocar usuário / operador ativo"
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-white truncate">{membroAtivo.nome}</div>
+                <div className="text-[10px] text-slate-400 truncate">{membroAtivo.cargo}</div>
+              </div>
+              <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[10px] font-bold shrink-0">
+                Trocar
+              </span>
+            </button>
+          </div>
+        </aside>
+
+        {/* COLUNA PRINCIPAL (100% LARGURA QUANDO MENU RECUADO) */}
+        <div className="app-main-col">
+          {/* TOPBAR ÚNICA E LIMPA */}
+          <header className="topbar-clean">
+            <div className="flex items-center gap-2.5 shrink-0 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMenuAtivo((v) => !v)}
+                className="w-9 h-9 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+                title="Abrir ou recuar menu lateral"
+              >
+                <Menu size={18} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAbaPrincipal('dashboard')}
+                className="flex items-center gap-2 min-w-0 text-left bg-transparent border-none cursor-pointer p-0"
+                title="Ir para o Início"
+              >
+                {config.logoBase64 && (
+                  <img
+                    src={config.logoBase64}
+                    alt=""
+                    className="hidden sm:block w-7 h-7 rounded-lg object-contain border border-slate-200 bg-white p-0.5 shrink-0"
+                  />
+                )}
+                <span className="hidden md:inline text-sm font-black text-slate-900 truncate max-w-[200px]">
+                  {config.nome}
+                </span>
+                <span className="md:hidden text-sm font-black text-slate-900 truncate">
+                  {metaTopo.titulo}
+                </span>
+              </button>
+            </div>
+
+            <form
+              role="search"
+              onSubmit={(e) => e.preventDefault()}
+              className="relative flex-1 max-w-md min-w-0"
+            >
+              <Search
+                size={15}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+              />
+              <input
+                type="search"
+                value={busca}
+                onChange={(e) => setBusca(e.target.value)}
+                placeholder={metaTopo.buscaPlaceholder}
+                className="w-full h-9 pl-9 pr-8 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-sky-500 focus:ring-2 focus:ring-sky-500/15 text-xs sm:text-[13px] text-slate-900 outline-none transition-all"
+              />
+              {busca && (
+                <button
+                  type="button"
+                  onClick={() => setBusca('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-slate-200 hover:bg-slate-300 text-slate-600 flex items-center justify-center cursor-pointer"
+                  title="Limpar busca"
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </form>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setModalCaixaVisivel(true)}
+                className={`hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[11px] font-extrabold border cursor-pointer ${
+                  sessaoCaixaAtiva
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-rose-50 border-rose-200 text-rose-700'
+                }`}
+                title="Gerenciar turno de caixa"
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    sessaoCaixaAtiva ? 'bg-emerald-500' : 'bg-rose-500'
+                  }`}
+                />
+                <span>{sessaoCaixaAtiva ? 'Caixa Aberto' : 'Caixa Fechado'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setModalNotificacoesVisivel(true)}
+                title={`Alertas (${totalNotificacoes})`}
+                className="relative w-9 h-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 flex items-center justify-center cursor-pointer transition-colors"
+              >
+                <Bell size={17} />
+                {totalNotificacoes > 0 && (
+                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-600 ring-2 ring-white" />
+                )}
+              </button>
+
+              {abaPrincipal === 'pdv' && (
+                <button
+                  type="button"
+                  onClick={() => setModalCarrinhoMobile(true)}
+                  className="lg:hidden inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer shadow-xs"
+                >
+                  <ShoppingCart size={15} />
+                  <span>Balcão</span>
+                  {totalItensCarrinho > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-white text-emerald-700 text-[10px] font-black">
+                      {totalItensCarrinho}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              {(abaPrincipal === 'os' || abaPrincipal === 'dashboard') && (
+                <button
+                  type="button"
+                  onClick={() => abrirModalOs(null, 'atendimento')}
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold cursor-pointer shadow-xs"
+                  title="Abrir Nova Ordem de Serviço (F2)"
+                >
+                  <Plus size={15} strokeWidth={2.5} />
+                  <span className="hidden sm:inline">Nova OS</span>
+                </button>
+              )}
+
+              {abaPrincipal === 'estoque' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setModalReposicaoVisivel(true)}
+                    className="hidden sm:inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
+                  >
+                    <PackagePlus size={15} className="text-sky-600" />
+                    <span>Reposição</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCodigoInicialCadastro('');
+                      setItemEstoqueEdicao(null);
+                      setModalCadastroItem(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold cursor-pointer shadow-xs"
+                  >
+                    <Plus size={15} strokeWidth={2.5} />
+                    <span className="hidden sm:inline">Novo Item</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </header>
+
+          {/* BARRA DE NAVEGAÇÃO RÁPIDA NO TOPO */}
+          <nav className="topbar-nav-strip" aria-label="Navegação principal">
+            <div className="topbar-nav-scroll">
+              <button
+                type="button"
+                onClick={() => setAbaPrincipal('dashboard')}
+                className={`topbar-tab ${abaPrincipal === 'dashboard' ? 'ativo' : ''}`}
+              >
+                <LayoutDashboard size={14} />
+                <span>Início</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAbaPrincipal('os')}
+                className={`topbar-tab ${abaPrincipal === 'os' ? 'ativo' : ''}`}
+              >
+                <Wrench size={14} />
+                <span>Ordens de Serviço</span>
+                {osAbertasCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-sky-100 text-sky-700 text-[10px] font-black leading-none">
+                    {osAbertasCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAbaPrincipal('orcamentos')}
+                className={`topbar-tab ${abaPrincipal === 'orcamentos' ? 'ativo' : ''}`}
+              >
+                <ClipboardList size={14} />
+                <span>Orçamentos</span>
+                {orcamentosAbertosCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-black leading-none">
+                    {orcamentosAbertosCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAbaPrincipal('pdv')}
+                className={`topbar-tab ${abaPrincipal === 'pdv' ? 'ativo' : ''}`}
+              >
+                <ShoppingCart size={14} />
+                <span>PDV Balcão</span>
+                {totalItensCarrinho > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-black leading-none">
+                    {totalItensCarrinho}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAbaPrincipal('estoque')}
+                className={`topbar-tab ${abaPrincipal === 'estoque' ? 'ativo' : ''}`}
+              >
+                <Package size={14} />
+                <span>Estoque & Peças</span>
+                {pecasBaixasCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-black leading-none">
+                    {pecasBaixasCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAbaPrincipal('garantias')}
+                className={`topbar-tab ${abaPrincipal === 'garantias' ? 'ativo' : ''}`}
+              >
+                <ShieldCheck size={14} />
+                <span>Garantias</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAbaPrincipal('clientes')}
+                className={`topbar-tab ${abaPrincipal === 'clientes' ? 'ativo' : ''}`}
+              >
+                <Users size={14} />
+                <span>Clientes</span>
+              </button>
+            </div>
+
+            {abaPrincipal !== 'pdv' && (
+              <div className="hidden md:flex items-center gap-2.5 shrink-0">
+                <span className="hidden xl:inline text-[11px] font-medium text-slate-400">
+                  F2 OS • F4 PDV • F8 Orç.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setModalAgendaVisivel(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 text-[11px] font-bold cursor-pointer"
+                  title="Abrir Agenda da Bancada, Peças Encomendadas & Retiradas"
+                >
+                  <CalendarClock size={13} className="text-sky-600" />
+                  <span>Agenda & Peças</span>
+                  {agendaPendenciasCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-orange-600 text-white text-[10px] font-black leading-none">
+                      {agendaPendenciasCount}
+                    </span>
+                  )}
+                </button>
+              </div>
+            )}
+          </nav>
+
+          {/* ÁREA DE TRABALHO */}
+          <main className={`app-workspace ${abaPrincipal === 'pdv' ? 'modo-pdv' : ''}`}>
+            {abaPrincipal === 'dashboard' && (
+              <DashboardView
+                ordens={ordens}
+                estoque={estoque}
+                vendas={vendas}
+                despesas={despesas}
+                sessaoCaixaAtiva={sessaoCaixaAtiva}
+                onNovaOs={() => abrirModalOs(null, 'atendimento')}
+                onAbrirOs={(os) => abrirModalOs(os, 'atendimento')}
+                onIrParaAba={(aba) => setAbaPrincipal(aba)}
+                onAbrirReposicao={() => setModalReposicaoVisivel(true)}
+                onAbrirAgenda={() => setModalAgendaVisivel(true)}
+                onAbrirCaixa={() => setModalCaixaVisivel(true)}
+                onAbrirDespesas={() => setModalDespesasVisivel(true)}
+                onAbrirRelatorios={() => abrirCentralRelatorios('faturamento')}
+                onAbrirGraficosBI={() => setModalGraficosVisivel(true)}
+                onExportarBackup={handleExportarBackup}
+              />
+            )}
+
+            {abaPrincipal === 'os' && (
+              <OrdemServicoBoard
+                ordens={ordens}
+                config={config}
+                busca={busca}
+                podeEditarOs={membroAtivo.permissoes.editar_os}
+                podeFinalizarOs={membroAtivo.permissoes.finalizar_os}
+                onNovaOs={() => abrirModalOs(null, 'atendimento')}
+                onEditarOs={(os) => abrirModalOs(os, 'atendimento')}
+                onAbrirFotosOs={(os) => abrirModalOs(os, 'checklist')}
+                onMudarStatus={handleMudarStatusOs}
+                onAbrirImprimir={(os) => setOsParaImprimir(os)}
+                onAbrirFinalizar={(os) => setOsParaFinalizar(os)}
+                onAbrirRetornoGarantia={handleAbrirRetornoGarantia}
+              />
+            )}
+
+            {abaPrincipal === 'orcamentos' && (
+              <OrcamentosView
+                orcamentos={orcamentos}
+                clientes={clientes}
+                estoque={estoque}
+                config={config}
+                buscaExterna={busca}
+                onSalvarOrcamento={handleSalvarOrcamento}
+                onExcluirOrcamento={handleExcluirOrcamento}
+                onConverterEmOs={handleConverterOrcamentoEmOs}
+              />
+            )}
+
+            {abaPrincipal === 'pdv' && (
+              <div className="pdv-split-layout">
+                {/* Coluna Catálogo Minimalista */}
+                <div className="pdv-catalogo-col">
+                  <div className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl px-3 py-2 shrink-0">
+                    <div className="flex items-center gap-1.5 overflow-x-auto">
+                      {(
+                        [
+                          { id: 'todos', label: 'Todos' },
+                          { id: 'peca', label: 'Peças' },
+                          { id: 'acessorio', label: 'Acessórios' },
+                          { id: 'servico', label: 'Serviços' },
+                        ] as const
+                      ).map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setFiltroTipoEstoque(t.id)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap transition-colors ${
+                            filtroTipoEstoque === t.id
+                              ? 'bg-sky-600 text-white'
+                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                          }`}
+                        >
+                          {t.label} ({contagemTiposEstoque[t.id]})
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="hidden sm:inline text-[11px] font-semibold text-slate-400">
+                        {estoquePdvFiltrado.length} itens
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCameraConfig({
+                            visivel: true,
+                            onDetectado: (cod) => {
+                              const item = estoque.find(
+                                (e) =>
+                                  e.codigo.toLowerCase() === cod.toLowerCase() && e.ativo !== false
+                              );
+                              if (item) {
+                                adicionarAoCarrinho(item, 1);
+                                mostrarToast(`Adicionado ao balcão: ${item.nome}`);
+                              } else {
+                                setBusca(cod);
+                                mostrarToast(`Código lido: ${cod}`);
+                              }
+                            },
+                          })
+                        }
+                        className="w-8 h-8 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 flex items-center justify-center cursor-pointer"
+                        title="Ler código pela câmera"
+                      >
+                        <Camera size={16} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="pdv-grid-scroll">
+                    <div className="pdv-grid">
+                      {estoquePdvFiltrado.length === 0 ? (
+                        <div className="vazio">
+                          Nenhum item encontrado para lançar no balcão.
+                        </div>
+                      ) : (
+                        estoquePdvFiltrado.map((item) => {
+                          const fotoSrc = item.foto ? obterFotoCache(item.foto) || item.foto : '';
+                          const temFotoReal =
+                            Boolean(fotoSrc) &&
+                            (fotoSrc.startsWith('data:image/') ||
+                              fotoSrc.startsWith('http') ||
+                              fotoSrc.startsWith('/'));
+                          const baixo =
+                            !item.estoqueIlimitado && item.quantidade <= item.estoqueMinimo;
+                          const qtdNoCarrinho =
+                            carrinho.find((c) => c.estoqueItemId === item.id)?.quantidade || 0;
+
+                          return (
+                            <div
+                              key={item.id}
+                              onClick={() => adicionarAoCarrinho(item, 1)}
+                              className={`pdv-card group ${qtdNoCarrinho > 0 ? 'no-carrinho' : ''}`}
+                              title="Clique para adicionar 1 unidade ao PDV Balcão"
+                            >
+                              <div className="relative w-full h-32 sm:h-36 rounded-lg bg-slate-50/70 border border-slate-100 flex items-center justify-center overflow-hidden p-1.5">
+                                {temFotoReal ? (
+                                  <img
+                                    src={fotoSrc}
+                                    alt={item.nome}
+                                    loading="lazy"
+                                    className="w-full h-full object-contain transition-transform duration-200 group-hover:scale-105"
+                                  />
+                                ) : item.tipo === 'servico' ? (
+                                  <Wrench size={30} strokeWidth={1.6} className="text-slate-300" />
+                                ) : (
+                                  <Package size={30} strokeWidth={1.6} className="text-slate-300" />
+                                )}
+
+                                {qtdNoCarrinho > 0 && (
+                                  <span className="absolute top-1.5 right-1.5 px-2 py-0.5 rounded-full bg-sky-600 text-white text-[10px] font-black shadow-2xs">
+                                    ×{qtdNoCarrinho}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="text-[13px] font-bold text-slate-900 leading-snug line-clamp-2 min-h-[2.25rem]">
+                                {item.nome}
+                              </div>
+
+                              <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between gap-1.5">
+                                <span
+                                  className={`text-[11px] font-semibold truncate ${
+                                    baixo ? 'text-rose-600 font-bold' : 'text-slate-500'
+                                  }`}
+                                >
+                                  {item.estoqueIlimitado ? 'Serviço' : `${item.quantidade} un`}
+                                </span>
+                                <span className="text-sm font-black text-slate-900 shrink-0">
+                                  {formatarMoeda(item.precoVenda)}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Painel Lateral Fixo do PDV no Desktop */}
+                <div className="pdv-painel-col">
+                  <CaixaPdvLateralPanel
+                    carrinho={carrinho}
+                    config={config}
+                    clientes={clientes}
+                    sessaoCaixaAberta={Boolean(sessaoCaixaAtiva)}
+                    podeDarDesconto={membroAtivo.permissoes.dar_desconto}
+                    onAlterarQuantidade={(id, novaQtd) => {
+                      if (novaQtd <= 0) {
+                        setCarrinho((prev) => prev.filter((c) => c.id !== id));
+                      } else {
+                        setCarrinho((prev) =>
+                          prev.map((c) =>
+                            c.id === id
+                              ? {
+                                  ...c,
+                                  quantidade: novaQtd,
+                                  subtotal: Number((novaQtd * c.preco_unitario).toFixed(2)),
+                                }
+                              : c
+                          )
+                        );
+                      }
+                    }}
+                    onRemoverItem={(id) => setCarrinho((prev) => prev.filter((c) => c.id !== id))}
+                    onLimparCarrinho={() => setCarrinho([])}
+                    onAbrirCaixa={() => setModalCaixaVisivel(true)}
+                    onAbrirCadastroCliente={() => setAbaPrincipal('clientes')}
+                    onFinalizarVenda={handleFinalizarVendaBalcao}
+                  />
+                </div>
+              </div>
+            )}
+
+            {abaPrincipal === 'estoque' && (
+              <div className="space-y-4">
+                {/* 4 Indicadores do Estoque */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  <div className="card-kpi-item">
+                    <div className="card-kpi-titulo">Itens Ativos</div>
+                    <div className="card-kpi-valor text-slate-900">{resumoEstoque.totalItens}</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">Peças, acessórios e serv.</div>
+                  </div>
+                  <div className="card-kpi-item">
+                    <div className="card-kpi-titulo">Estoque Crítico</div>
+                    <div
+                      className={`card-kpi-valor ${
+                        resumoEstoque.criticos > 0 ? 'text-rose-600' : 'text-emerald-600'
+                      }`}
+                    >
+                      {resumoEstoque.criticos}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">Abaixo ou igual ao mínimo</div>
+                  </div>
+                  <div className="card-kpi-item">
+                    <div className="card-kpi-titulo">Custo em Estoque</div>
+                    <div className="card-kpi-valor text-slate-900">
+                      {formatarMoeda(resumoEstoque.custoTotal)}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">Capital investido</div>
+                  </div>
+                  <div className="card-kpi-item">
+                    <div className="card-kpi-titulo">Potencial de Venda</div>
+                    <div className="card-kpi-valor text-emerald-700">
+                      {formatarMoeda(resumoEstoque.vendaTotal)}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">Valor bruto em prateleira</div>
+                  </div>
+                </div>
+
+                {/* Filtros de Gestão */}
+                <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shadow-2xs">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'todos', label: 'Todos' },
+                        { id: 'peca', label: 'Peças' },
+                        { id: 'acessorio', label: 'Acessórios' },
+                        { id: 'servico', label: 'Serviços' },
+                      ] as const
+                    ).map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setFiltroTipoEstoque(t.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                          filtroTipoEstoque === t.id
+                            ? 'bg-sky-600 text-white'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        {t.label} ({contagemTiposEstoque[t.id]})
+                      </button>
+                    ))}
+
+                    {pecasBaixasCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setApenasEstoqueBaixo((v) => !v)}
+                        className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer border transition-colors ${
+                          apenasEstoqueBaixo
+                            ? 'bg-amber-600 text-white border-amber-600'
+                            : 'bg-amber-50 text-amber-900 border-amber-200'
+                        }`}
+                      >
+                        <AlertTriangle size={13} />
+                        <span>Baixos ({pecasBaixasCount})</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={filtroCategoriaEstoque}
+                      onChange={(e) => setFiltroCategoriaEstoque(e.target.value)}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-bold bg-slate-50 text-slate-800 outline-none"
+                    >
+                      <option value="todas">Todas Categorias</option>
+                      {CATEGORIAS_ASSISTENCIA.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+
+                    <button
+                      type="button"
+                      onClick={() => setModalReposicaoVisivel(true)}
+                      className="sm:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+                    >
+                      <PackagePlus size={14} className="text-sky-600" />
+                      <span>Repor</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Tabela Limpa de Estoque */}
+                {estoqueFiltrado.length === 0 ? (
+                  <div className="vazio">
+                    Nenhum item encontrado com os filtros atuais. Clique em <b>Novo Item</b> para cadastrar peças ou serviços.
+                  </div>
+                ) : (
+                  <div className="bg-white border border-slate-200 rounded-2xl overflow-x-auto shadow-2xs">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                          <th className="py-2.5 px-3.5 font-extrabold">Item / Código</th>
+                          <th className="py-2.5 px-3 font-extrabold">Categoria</th>
+                          <th className="py-2.5 px-3 font-extrabold">Estoque</th>
+                          <th className="py-2.5 px-3 font-extrabold text-right">Custo</th>
+                          <th className="py-2.5 px-3 font-extrabold text-right">Venda / Margem</th>
+                          <th className="py-2.5 px-3.5 font-extrabold text-right">Ações</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {estoqueFiltrado.map((item) => {
+                          const fotoSrc = item.foto ? obterFotoCache(item.foto) || item.foto : '';
+                          const temFotoReal =
+                            Boolean(fotoSrc) &&
+                            (fotoSrc.startsWith('data:image/') ||
+                              fotoSrc.startsWith('http') ||
+                              fotoSrc.startsWith('/'));
+                          const baixo =
+                            !item.estoqueIlimitado && item.quantidade <= item.estoqueMinimo;
+                          const zerado = !item.estoqueIlimitado && item.quantidade <= 0;
+                          const margem =
+                            item.precoCusto > 0
+                              ? Math.round(
+                                  ((item.precoVenda - item.precoCusto) / item.precoCusto) * 100
+                                )
+                              : null;
+
+                          return (
+                            <tr key={item.id} className="hover:bg-sky-50/40">
+                              <td className="py-2.5 px-3.5">
+                                <div className="flex items-center gap-2.5 min-w-[200px]">
+                                  {temFotoReal ? (
+                                    <img
+                                      src={fotoSrc}
+                                      alt={item.nome}
+                                      className="w-12 h-12 rounded-lg object-contain border border-slate-200 bg-white p-0.5 shrink-0"
+                                    />
+                                  ) : (
+                                    <div className="w-12 h-12 rounded-lg bg-slate-100 text-slate-400 flex items-center justify-center shrink-0">
+                                      {item.tipo === 'servico' ? (
+                                        <Wrench size={18} />
+                                      ) : (
+                                        <Package size={18} />
+                                      )}
+                                    </div>
+                                  )}
+                                  <div className="min-w-0">
+                                    <div className="font-bold text-slate-900 truncate max-w-[260px]">
+                                      {item.nome}
+                                    </div>
+                                    <div className="text-[11px] text-slate-500 font-mono truncate">
+                                      {item.codigo}
+                                      {item.modeloCompativel ? ` • ${item.modeloCompativel}` : ''}
+                                      {item.localizacao ? ` • ${item.localizacao}` : ''}
+                                    </div>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">
+                                <div className="font-semibold text-slate-700">{item.categoria}</div>
+                                <div className="text-[10px] uppercase font-bold text-slate-400">
+                                  {item.tipo === 'servico'
+                                    ? 'Serviço'
+                                    : item.tipo === 'acessorio'
+                                      ? 'Acessório'
+                                      : 'Peça'}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3 whitespace-nowrap">
+                                {item.estoqueIlimitado ? (
+                                  <span className="px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200 text-[11px] font-bold">
+                                    Ilimitado
+                                  </span>
+                                ) : (
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                                      zerado
+                                        ? 'bg-rose-100 text-rose-700'
+                                        : baixo
+                                          ? 'bg-amber-100 text-amber-800'
+                                          : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    }`}
+                                  >
+                                    {item.quantidade} un (Mín: {item.estoqueMinimo})
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-semibold text-slate-600 whitespace-nowrap">
+                                {formatarMoeda(item.precoCusto)}
+                              </td>
+                              <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                <div className="font-black text-slate-900">
+                                  {formatarMoeda(item.precoVenda)}
+                                </div>
+                                {margem !== null && (
+                                  <div className="text-[10px] font-bold text-emerald-700">
+                                    +{margem}% margem
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3.5 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setItemEstoqueEdicao(item);
+                                      setModalCadastroItem(true);
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
+                                  >
+                                    <Pencil size={12} />
+                                    <span>Editar</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      adicionarAoCarrinho(item, 1);
+                                      setAbaPrincipal('pdv');
+                                      mostrarToast(`Lançado no PDV: ${item.nome}`);
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold cursor-pointer"
+                                    title="Adicionar ao PDV Balcão"
+                                  >
+                                    + PDV
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {abaPrincipal === 'garantias' && (
+              <GarantiasView
+                ordens={ordens}
+                buscaExterna={busca}
+                onAbrirOs={(os) => abrirModalOs(os, 'atendimento')}
+                onImprimirOs={(os) => setOsParaImprimir(os)}
+                onAbrirRetornoGarantia={handleAbrirRetornoGarantia}
+              />
+            )}
+
+            {abaPrincipal === 'clientes' && (
+              <ClientesView
+                clientes={clientes}
+                ordens={ordens}
+                buscaExterna={busca}
+                onSalvarCliente={handleSalvarCliente}
+                onReceberPagamentoFiado={handleReceberPagamentoFiado}
+                onAbrirOs={(os) => abrirModalOs(os, 'atendimento')}
+              />
+            )}
+          </main>
+        </div>
+      </div>
+
+      {/* MODAL CARRINHO BALCÃO (MOBILE / QUANDO PAINEL OCULTO) */}
+      {modalCarrinhoMobile && (
+        <div className="carrinho-modal-overlay" onClick={() => setModalCarrinhoMobile(false)}>
+          <div className="carrinho-modal-container h-[85vh]" onClick={(e) => e.stopPropagation()}>
+            <div className="carrinho-header">
+              <span className="font-extrabold text-sm flex items-center gap-2">
+                <ShoppingCart size={17} />
+                <span>Venda Balcão</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setModalCarrinhoMobile(false)}
+                className="text-white cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="flex-1 min-h-0 p-2 overflow-y-auto">
+              <CaixaPdvLateralPanel
+                carrinho={carrinho}
+                config={config}
+                clientes={clientes}
+                sessaoCaixaAberta={Boolean(sessaoCaixaAtiva)}
+                podeDarDesconto={membroAtivo.permissoes.dar_desconto}
+                onAlterarQuantidade={(id, novaQtd) => {
+                  if (novaQtd <= 0) setCarrinho((prev) => prev.filter((c) => c.id !== id));
+                  else
+                    setCarrinho((prev) =>
+                      prev.map((c) =>
+                        c.id === id
+                          ? {
+                              ...c,
+                              quantidade: novaQtd,
+                              subtotal: Number((novaQtd * c.preco_unitario).toFixed(2)),
+                            }
+                          : c
+                      )
+                    );
+                }}
+                onRemoverItem={(id) => setCarrinho((prev) => prev.filter((c) => c.id !== id))}
+                onLimparCarrinho={() => setCarrinho([])}
+                onAbrirCaixa={() => setModalCaixaVisivel(true)}
+                onAbrirCadastroCliente={() => {
+                  setModalCarrinhoMobile(false);
+                  setAbaPrincipal('clientes');
+                }}
+                onFinalizarVenda={handleFinalizarVendaBalcao}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAIS DO SISTEMA */}
+      <OrdemServicoModal
+        visivel={modalOsAberto}
+        osEdicao={osEdicao}
+        abaInicial={abaOsModalInicial}
+        ordensExistentes={ordens}
+        proximoNumeroOs={config.proximoNumeroOs}
+        config={config}
+        clientes={clientes}
+        estoque={estoque}
+        equipe={equipe}
+        operadorAtual={membroAtivo}
+        onFechar={() => {
+          setModalOsAberto(false);
+          setOsEdicao(null);
+        }}
+        onSalvarClienteRapido={handleSalvarClienteRapido}
+        onSalvarOs={handleSalvarOs}
+        onAbrirImprimir={(os) => setOsParaImprimir(os)}
+      />
+
+      <ImprimirOsModal
+        visivel={Boolean(osParaImprimir)}
+        os={osParaImprimir}
+        config={config}
+        onFechar={() => setOsParaImprimir(null)}
+      />
+
+      <FinalizarOsModal
+        visivel={Boolean(osParaFinalizar)}
+        os={osParaFinalizar}
+        config={config}
+        cliente={
+          osParaFinalizar ? clientes.find((c) => c.id === osParaFinalizar.clienteId) : null
+        }
+        sessaoCaixaAberta={Boolean(sessaoCaixaAtiva)}
+        onAbrirCaixa={() => setModalCaixaVisivel(true)}
+        onFechar={() => setOsParaFinalizar(null)}
+        onConfirmarFinalizacao={handleConfirmarFinalizacaoOs}
+      />
+
+      <CadastroItemModal
+        visivel={modalCadastroItem}
+        itemEdicao={itemEstoqueEdicao}
+        codigoInicial={codigoInicialCadastro}
+        onFechar={() => {
+          setModalCadastroItem(false);
+          setItemEstoqueEdicao(null);
+        }}
+        onAbrirCameraCodigo={(cb) => setCameraConfig({ visivel: true, onDetectado: cb })}
+        onSalvar={handleSalvarItemEstoque}
+        onExcluir={handleExcluirItemEstoque}
+      />
+
+      <ReposicaoEstoqueModal
+        visivel={modalReposicaoVisivel}
+        estoque={estoque}
+        onFechar={() => setModalReposicaoVisivel(false)}
+        onConfirmarReposicao={handleConfirmarReposicaoLote}
+      />
+
+      <DespesasModal
+        visivel={modalDespesasVisivel}
+        despesas={despesas}
+        onFechar={() => setModalDespesasVisivel(false)}
+        onSalvarDespesa={(d) => {
+          setDespesas((prev) => [d, ...prev]);
+          mostrarToast(`Despesa "${d.descricao}" lançada.`);
+        }}
+        onAlternarPago={(id) =>
+          setDespesas((prev) => prev.map((d) => (d.id === id ? { ...d, pago: !d.pago } : d)))
+        }
+        onExcluirDespesa={(id) => setDespesas((prev) => prev.filter((d) => d.id !== id))}
+      />
+
+      <GestaoCaixaModal
+        visivel={modalCaixaVisivel}
+        sessaoAtiva={sessaoCaixaAtiva}
+        sessoesHistorico={sessoesCaixa.filter((s) => s.status === 'fechado')}
+        vendas={vendas}
+        movimentacoes={movimentacoesCaixa}
+        operadorAtivo={membroAtivo}
+        onFechar={() => setModalCaixaVisivel(false)}
+        onAbrirCaixa={handleAbrirCaixa}
+        onRegistrarMovimentacao={handleRegistrarMovimentacaoCaixa}
+        onFecharCaixa={handleFecharCaixa}
+      />
+
+      <CupomVendaModal
+        visivel={Boolean(cupomVendaAtual)}
+        venda={cupomVendaAtual?.venda || null}
+        config={config}
+        telefoneCliente={cupomVendaAtual?.telefone}
+        onFechar={() => setCupomVendaAtual(null)}
+      />
+
+      <CentralRelatoriosModal
+        visivel={modalRelatoriosVisivel}
+        nomeLoja={config.nome}
+        vendas={vendas}
+        ordens={ordens}
+        estoque={estoque}
+        despesas={despesas}
+        equipe={equipe}
+        logsAuditoria={logsAuditoria}
+        podeEstornar={membroAtivo.permissoes.estornar_venda}
+        abaInicial={abaRelatoriosInicial}
+        onFechar={() => setModalRelatoriosVisivel(false)}
+        onEstornarVenda={handleEstornarVenda}
+        onVerCupom={(v) => setCupomVendaAtual({ venda: v })}
+        onAbrirOs={(os) => {
+          setModalRelatoriosVisivel(false);
+          abrirModalOs(os, 'atendimento');
+        }}
+        onAbrirGraficosBI={() => {
+          setModalRelatoriosVisivel(false);
+          setModalGraficosVisivel(true);
+        }}
+      />
+
+      <GraficosAnaliseModal
+        visivel={modalGraficosVisivel}
+        nomeLoja={config.nome}
+        vendas={vendas}
+        ordens={ordens}
+        estoque={estoque}
+        despesas={despesas}
+        equipe={equipe}
+        onFechar={() => setModalGraficosVisivel(false)}
+        onAbrirReposicao={() => {
+          setModalGraficosVisivel(false);
+          setModalReposicaoVisivel(true);
+        }}
+        onAbrirOs={(os) => {
+          setModalGraficosVisivel(false);
+          abrirModalOs(os, 'atendimento');
+        }}
+      />
+
+      <EtiquetasModal
+        visivel={modalEtiquetasVisivel}
+        estoque={estoque}
+        ordens={ordens}
+        config={config}
+        onFechar={() => setModalEtiquetasVisivel(false)}
+      />
+
+      <CentroNotificacoesModal
+        visivel={modalNotificacoesVisivel}
+        ordens={ordens}
+        estoque={estoque}
+        onFechar={() => setModalNotificacoesVisivel(false)}
+        onAbrirOs={(os) => abrirModalOs(os, 'atendimento')}
+        onAbrirItemEstoque={(it) => {
+          setItemEstoqueEdicao(it);
+          setModalCadastroItem(true);
+        }}
+      />
+
+      <AgendaBancadaModal
+        visivel={modalAgendaVisivel}
+        ordens={ordens}
+        config={config}
+        onFechar={() => setModalAgendaVisivel(false)}
+        onAbrirOs={(os) => abrirModalOs(os, 'atendimento')}
+        onPecaChegou={handlePecaChegou}
+        onAbrirFinalizar={(os) => setOsParaFinalizar(os)}
+      />
+
+      <ConfiguracoesModal
+        visivel={modalConfigVisivel}
+        config={config}
+        equipe={equipe}
+        sessaoNuvem={sessaoNuvem}
+        onFechar={() => setModalConfigVisivel(false)}
+        onSalvarConfig={(nova) => {
+          setConfig(nova);
+          mostrarToast('Configurações atualizadas.');
+        }}
+        onSalvarEquipe={(nova) => {
+          setEquipe(nova);
+          mostrarToast('Equipe atualizada.');
+        }}
+        onExportarBackup={handleExportarBackup}
+        onImportarBackup={handleImportarBackup}
+        onLimparParaUsoLimpo={handleLimparParaUsoLimpo}
+      />
+
+      <TelaLoginModal
+        visivel={modalLoginVisivel}
+        equipe={equipe}
+        membroAtual={membroAtivo}
+        nomeLoja={config.nome}
+        sessaoNuvem={sessaoNuvem}
+        onFechar={() => setModalLoginVisivel(false)}
+        onTrocarMembro={(m) => {
+          setMembroAtivoId(m.id);
+          mostrarToast(`Sessão alterada para ${m.nome}.`);
+        }}
+        onSessaoNuvemAlterada={(novaSessao) => {
+          setSessaoNuvem(novaSessao);
+          if (novaSessao) {
+            void carregarOuSubirLojaNuvem(novaSessao);
+            mostrarToast(`Conectado ao Firebase (${novaSessao.lojaId}).`);
+          } else {
+            setStatusNuvem('offline');
+            mostrarToast('Sessão na nuvem encerrada.');
+          }
+        }}
+        onSincronizarAgora={() => sincronizarEstadoAtualNuvem()}
+      />
+
+      <ManualUsuarioModal
+        visivel={modalManualVisivel}
+        onFechar={() => setModalManualVisivel(false)}
+      />
+
+      <LeitorCameraModal
+        visivel={cameraConfig.visivel}
+        onFechar={() => setCameraConfig((c) => ({ ...c, visivel: false }))}
+        onCodigoDetectado={cameraConfig.onDetectado}
+      />
+
+      {toastMsg && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: '18px',
+            right: '18px',
+            zIndex: 10099,
+            background: '#0f172a',
+            color: '#ffffff',
+            padding: '10px 16px',
+            borderRadius: '10px',
+            fontSize: '0.82rem',
+            fontWeight: 700,
+            boxShadow: '0 10px 25px rgba(0,0,0,0.25)',
+          }}
+        >
+          {toastMsg}
+        </div>
+      )}
+    </>
+  );
+}
