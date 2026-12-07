@@ -35,3 +35,7 @@ firestore-debug.log*
 *.njsproj
 *.sln
 *.sw?
+
+# Mantém .env.example versionado enquanto ignora demais .env*
+.env*
+!.env.example
