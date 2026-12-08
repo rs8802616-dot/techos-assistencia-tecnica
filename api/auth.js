@@ -434,6 +434,21 @@ function isSessaoMaster(sessao) {
   );
 }
 
+export function isRegistroDoProgramador(reg, masterUserEnv = process.env.MASTER_ADMIN_USER) {
+  if (!reg || typeof reg !== 'object') return false;
+  const masterUser = normalizarIdentificador(masterUserEnv || '');
+  const role = String(reg.role || '').toLowerCase();
+  const acao = String(reg.acao || '').toUpperCase();
+  const operadorId = String(reg.operadorId || '');
+  const usuario = normalizarIdentificador(reg.usuario || '');
+  return (
+    role === 'master' ||
+    operadorId === 'master_programador' ||
+    acao.includes('MASTER') ||
+    Boolean(masterUser && usuario === masterUser)
+  );
+}
+
 function isSessaoAdmin(sessao) {
   return Boolean(
     sessao &&
@@ -1693,6 +1708,12 @@ export default async function handler(req, res) {
     if (!operadorAlvo) {
       return res.status(400).json({ ok: false, error: 'Informe o operadorId da sessão.' });
     }
+    if (operadorAlvo === 'master_programador' && !isSessaoMaster(sessao)) {
+      return res.status(403).json({
+        ok: false,
+        error: 'Esta sessão não pode ser gerenciada pelo Administrador da loja.',
+      });
+    }
     const motivo = sanitizarTextoCurto(
       body?.motivo || 'Sessão desconectada remotamente pelo Administrador.',
       180
@@ -1761,10 +1782,18 @@ export default async function handler(req, res) {
         atual: Boolean(sessao.sessaoId && String(d.sessaoId) === String(sessao.sessaoId)),
       }));
 
-    const eventosAuditoria = Array.isArray(audDoc?.eventos) ? audDoc.eventos : [];
+    const eventosBrutos = Array.isArray(audDoc?.eventos) ? audDoc.eventos : [];
+    const ehMaster = isSessaoMaster(sessao);
+    // O Administrador da loja nunca enxerga acessos, tentativas ou sessões do Programador.
+    const sessoesVisiveis = ehMaster
+      ? sessoesAtivas
+      : sessoesAtivas.filter((s) => !isRegistroDoProgramador(s));
+    const eventosAuditoria = ehMaster
+      ? eventosBrutos
+      : eventosBrutos.filter((ev) => !isRegistroDoProgramador(ev));
     return res.status(200).json({
       ok: true,
-      sessoesAtivas,
+      sessoesAtivas: sessoesVisiveis,
       eventosAuditoria,
       lojaSenhaRevogada: Boolean(bootstrapDoc?.lojaSenhaRevogada),
       lojaUsuario: bootstrapDoc?.lojaUsuario || null,

@@ -41,6 +41,7 @@ import {
 } from '../api/_lockoutUtils.js';
 import {
   criarHashSenhaPbkdf2,
+  isRegistroDoProgramador,
   obterDatabaseId,
   resolverRolePorCargo,
   validarPoliticaSenhaServidor,
@@ -1174,4 +1175,27 @@ test('Medidor de forca de senha, limite de tentativas e deteccao de dispositivo'
   assert.equal(gateCode.includes('Modo Local no PC'), false);
   assert.equal(gateCode.includes('Primeiro Acesso'), false);
   assert.equal(gateCode.includes('Portal Admin'), false);
+});
+
+test('Isolamento do Programador: Admin da loja nao ve sessoes nem auditoria do Master', () => {
+  const master = 'rodrigo.souza';
+  assert.equal(isRegistroDoProgramador({ role: 'master', usuario: 'x' }, master), true);
+  assert.equal(isRegistroDoProgramador({ operadorId: 'master_programador' }, master), true);
+  assert.equal(isRegistroDoProgramador({ acao: 'LOGIN_MASTER_SUCESSO' }, master), true);
+  assert.equal(isRegistroDoProgramador({ acao: 'MASTER_CONFIGUROU_ACESSO' }, master), true);
+  // Tentativa falha na tela normal usando o usuario do Programador
+  assert.equal(
+    isRegistroDoProgramador({ acao: 'LOGIN_FALHA', usuario: 'rodrigo.souza', role: '' }, master),
+    true
+  );
+  // Registros legitimos da loja continuam visiveis para o Admin
+  assert.equal(
+    isRegistroDoProgramador({ acao: 'LOGIN_SUCESSO', usuario: 'admin', role: 'dono' }, master),
+    false
+  );
+  assert.equal(
+    isRegistroDoProgramador({ acao: 'LOGIN_FALHA', usuario: 'rodrigo', role: '' }, master),
+    false
+  );
+  assert.equal(isRegistroDoProgramador({ operadorId: 'membro_loja', role: 'loja' }, master), false);
 });
