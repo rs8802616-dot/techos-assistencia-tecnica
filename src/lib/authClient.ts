@@ -188,7 +188,7 @@ async function requisitarAuth(payload: Record<string, unknown>): Promise<Respost
           servidorConfigurado: false,
           erroConexao: true,
           error:
-            'Ambiente local sem servidor /api/auth. Acesse https://techos-assistencia-tecnica.vercel.app para entrar na nuvem.',
+            'Ambiente local sem servidor /api/auth. Acesse https://techos-assistencia-tecnica-rouge.vercel.app para entrar na nuvem.',
         };
       }
       if (resp.status === 401) {
@@ -197,7 +197,7 @@ async function requisitarAuth(payload: Record<string, unknown>): Promise<Respost
           servidorConfigurado: true,
           erroConexao: true,
           error:
-            'Este link de preview exige acesso na Vercel. Abra o endereço oficial: https://techos-assistencia-tecnica.vercel.app',
+            'Este link de preview exige acesso na Vercel. Abra o endereço oficial: https://techos-assistencia-tecnica-rouge.vercel.app',
         };
       }
       return {

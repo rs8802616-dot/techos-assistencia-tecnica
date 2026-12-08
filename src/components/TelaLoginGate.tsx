@@ -231,7 +231,7 @@ export const TelaLoginGate: React.FC<TelaLoginGateProps> = ({
         }
         setErro(
           res.error ||
-            'Servidor em nuvem indisponível neste endereço local. Acesse https://techos-assistencia-tecnica.vercel.app'
+            'Servidor em nuvem indisponível neste endereço local. Acesse https://techos-assistencia-tecnica-rouge.vercel.app'
         );
         return;
       }
