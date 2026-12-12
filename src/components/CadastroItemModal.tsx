@@ -19,6 +19,7 @@ interface CadastroItemModalProps {
   visivel: boolean;
   itemEdicao: ItemEstoque | null;
   codigoInicial?: string;
+  modoCatalogo?: 'estoque_fisico' | 'servico';
   onFechar: () => void;
   onAbrirCameraCodigo: (callback: (cod: string) => void) => void;
   onSalvar: (item: ItemEstoque) => void;
@@ -29,6 +30,7 @@ export const CadastroItemModal: React.FC<CadastroItemModalProps> = ({
   visivel,
   itemEdicao,
   codigoInicial = '',
+  modoCatalogo = 'estoque_fisico',
   onFechar,
   onAbrirCameraCodigo,
   onSalvar,
@@ -74,6 +76,23 @@ export const CadastroItemModal: React.FC<CadastroItemModalProps> = ({
       setGarantiaDias(String(itemEdicao.garantiaDias ?? 90));
       setDescricao(itemEdicao.descricao || '');
       setFotoId(itemEdicao.foto || '');
+    } else if (modoCatalogo === 'servico') {
+      setTipo('servico');
+      setCodigo(codigoInicial || `SRV-${Math.floor(1000 + Math.random() * 9000)}`);
+      setNome('');
+      setCategoria('Serviços / Mão de Obra');
+      setMarca('');
+      setModeloCompativel('');
+      setLocalizacao('');
+      setQuantidade('0');
+      setEstoqueMinimo('0');
+      setEstoqueIlimitado(true);
+      setPrecoCusto('0');
+      setPrecoVenda('0');
+      setFornecedor('');
+      setGarantiaDias('90');
+      setDescricao('');
+      setFotoId('');
     } else {
       setTipo('peca');
       setCodigo(codigoInicial || `PEC-${Math.floor(1000 + Math.random() * 9000)}`);
@@ -92,7 +111,7 @@ export const CadastroItemModal: React.FC<CadastroItemModalProps> = ({
       setDescricao('');
       setFotoId('');
     }
-  }, [visivel, itemEdicao, codigoInicial]);
+  }, [visivel, itemEdicao, codigoInicial, modoCatalogo]);
 
   if (!visivel) return null;
 
@@ -169,7 +188,15 @@ export const CadastroItemModal: React.FC<CadastroItemModalProps> = ({
         onSubmit={handleSalvar}
       >
         <div className="modal-cadastro-cab">
-          <span>{itemEdicao ? 'Editar Item do Estoque' : 'Cadastrar Peça / Acessório / Serviço'}</span>
+          <span>
+            {modoCatalogo === 'servico' || itemEdicao?.tipo === 'servico'
+              ? itemEdicao
+                ? 'Editar Serviço / Mão de Obra'
+                : 'Cadastrar Novo Serviço (OS)'
+              : itemEdicao
+                ? 'Editar Peça / Acessório do Estoque'
+                : 'Cadastrar Peça ou Acessório'}
+          </span>
           <button
             type="button"
             onClick={onFechar}
@@ -180,37 +207,37 @@ export const CadastroItemModal: React.FC<CadastroItemModalProps> = ({
         </div>
 
         <div className="modal-cadastro-corpo space-y-3">
-          {/* Seletor de Tipo */}
-          <div className="flex flex-wrap gap-2">
-            {(
-              [
-                { id: 'peca', label: '🔧 Peça de Reposição' },
-                { id: 'acessorio', label: '🔌 Acessório (Balcão)' },
-                { id: 'servico', label: '🛠️ Serviço / Mão de Obra' },
-              ] as const
-            ).map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => {
-                  setTipo(t.id);
-                  if (t.id === 'servico') {
-                    setEstoqueIlimitado(true);
-                    setCategoria('Serviços / Mão de Obra');
-                  } else {
+          {/* Seletor de Tipo: Serviços separados de Peças/Acessórios */}
+          {modoCatalogo === 'servico' || itemEdicao?.tipo === 'servico' ? (
+            <div className="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-50 text-sky-800 border border-sky-200 inline-flex items-center gap-1.5">
+              <span>🛠️ Serviço / Mão de Obra (exclusivo para Ordem de Serviço)</span>
+            </div>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {(
+                [
+                  { id: 'peca', label: '🔧 Peça de Reposição' },
+                  { id: 'acessorio', label: '🔌 Acessório (Balcão)' },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    setTipo(t.id);
                     setEstoqueIlimitado(false);
-                  }
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
-                  tipo === t.id
-                    ? 'bg-sky-600 text-white border-sky-600'
-                    : 'bg-slate-50 text-slate-700 border-slate-300'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                    tipo === t.id
+                      ? 'bg-sky-600 text-white border-sky-600'
+                      : 'bg-slate-50 text-slate-700 border-slate-300'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          )}
 
           {erro && (
             <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs font-bold">

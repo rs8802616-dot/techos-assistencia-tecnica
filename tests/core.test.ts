@@ -1199,3 +1199,26 @@ test('Isolamento do Programador: Admin da loja nao ve sessoes nem auditoria do M
   );
   assert.equal(isRegistroDoProgramador({ operadorId: 'membro_loja', role: 'loja' }, master), false);
 });
+
+test('Separacao de Servicos vs Acessorios/Pecas: servicos exibidos apenas na OS e Orcamento Rapido', () => {
+  const raiz = path.resolve(import.meta.dirname, '..');
+  const appCode = fs.readFileSync(path.join(raiz, 'src', 'App.tsx'), 'utf8');
+  const osModalCode = fs.readFileSync(
+    path.join(raiz, 'src', 'components', 'OrdemServicoModal.tsx'),
+    'utf8'
+  );
+  const cadastroModalCode = fs.readFileSync(
+    path.join(raiz, 'src', 'components', 'CadastroItemModal.tsx'),
+    'utf8'
+  );
+
+  // PDV e Estoque bloqueiam tipo === 'servico'
+  assert.ok(appCode.includes("if (prod.tipo === 'servico')"));
+  assert.ok(appCode.includes("e.tipo !== 'servico'"));
+  assert.ok(appCode.includes("it.tipo !== 'servico'"));
+  // Ordem de Servico possui aba dedicada para Servicos e cadastro direto de servico
+  assert.ok(osModalCode.includes('filtroCatalogoOs'));
+  assert.ok(osModalCode.includes('Novo Serviço'));
+  // Modal de cadastro diferencia estoque fisico de servico
+  assert.ok(cadastroModalCode.includes('modoCatalogo'));
+});

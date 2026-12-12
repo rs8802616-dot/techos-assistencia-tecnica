@@ -10,6 +10,7 @@ import {
   ImagePlus,
   MapPin,
   Package,
+  Pencil,
   Plus,
   Search,
   Smartphone,
@@ -86,6 +87,9 @@ interface OrdemServicoModalProps {
   }) => Cliente;
   onSalvarOs: (osFinal: OrdemServico, deveBaixarPecas: boolean) => void;
   onAbrirImprimir?: (os: OrdemServico) => void;
+  podeGerenciarServicos?: boolean;
+  onNovoServicoCatalogo?: () => void;
+  onEditarServicoCatalogo?: (servico: ItemEstoque) => void;
 }
 
 export type AbaOsModal = 'atendimento' | 'checklist' | 'orcamento' | 'historico';
@@ -113,6 +117,9 @@ export const OrdemServicoModal: React.FC<OrdemServicoModalProps> = ({
   onSalvarClienteRapido,
   onSalvarOs,
   onAbrirImprimir,
+  podeGerenciarServicos = false,
+  onNovoServicoCatalogo,
+  onEditarServicoCatalogo,
 }) => {
   const [aba, setAba] = useState<AbaOsModal>('atendimento');
 
@@ -169,6 +176,7 @@ export const OrdemServicoModal: React.FC<OrdemServicoModalProps> = ({
 
   const [itens, setItens] = useState<ItemOrdemServico[]>([]);
   const [buscaItemEstoque, setBuscaItemEstoque] = useState<string>('');
+  const [filtroCatalogoOs, setFiltroCatalogoOs] = useState<'servico' | 'peca' | 'acessorio'>('servico');
   const [itemAvulsoTipo, setItemAvulsoTipo] = useState<'servico' | 'peca'>('servico');
   const [itemAvulsoNome, setItemAvulsoNome] = useState<string>('');
   const [itemAvulsoQtd, setItemAvulsoQtd] = useState<string>('1');
@@ -203,6 +211,7 @@ export const OrdemServicoModal: React.FC<OrdemServicoModalProps> = ({
   useEffect(() => {
     if (!visivel) return;
     setAba(abaInicial || 'atendimento');
+    setFiltroCatalogoOs('servico');
     setErroForm('');
     setAvisoFoto('');
     setNovoClienteAberto(false);
@@ -314,10 +323,19 @@ export const OrdemServicoModal: React.FC<OrdemServicoModalProps> = ({
     );
   }, [clientes, buscaCliente]);
 
+  const contagemCatalogoOs = useMemo(() => {
+    const ativos = estoque.filter((e) => e.ativo !== false);
+    return {
+      servico: ativos.filter((e) => e.tipo === 'servico').length,
+      peca: ativos.filter((e) => e.tipo === 'peca').length,
+      acessorio: ativos.filter((e) => e.tipo === 'acessorio').length,
+    };
+  }, [estoque]);
+
   const estoqueFiltrado = useMemo(() => {
     const t = buscaItemEstoque.trim().toLowerCase();
-    const base = estoque.filter((e) => e.ativo !== false);
-    if (!t) return base.slice(0, 20);
+    const base = estoque.filter((e) => e.ativo !== false && e.tipo === filtroCatalogoOs);
+    if (!t) return base.slice(0, 30);
     return base
       .filter((e) =>
         [e.codigo, e.nome, e.marca || '', e.modeloCompativel || '', e.categoria]
@@ -325,8 +343,8 @@ export const OrdemServicoModal: React.FC<OrdemServicoModalProps> = ({
           .toLowerCase()
           .includes(t)
       )
-      .slice(0, 25);
-  }, [estoque, buscaItemEstoque]);
+      .slice(0, 35);
+  }, [estoque, buscaItemEstoque, filtroCatalogoOs]);
 
   const totais = useMemo(
     () =>
@@ -1502,50 +1520,111 @@ export const OrdemServicoModal: React.FC<OrdemServicoModalProps> = ({
                 </div>
               </div>
 
-              {/* Busca no Estoque */}
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
-                <label className="rotulo-campo flex items-center gap-1.5">
-                  <Search size={13} />
-                  <span>Adicionar Peça ou Serviço do Estoque</span>
-                </label>
+              {/* Busca separada: Serviços exclusivos da OS vs Peças / Acessórios */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="rotulo-campo flex items-center gap-1.5 mb-0">
+                    <Search size={13} />
+                    <span>Catálogo da OS (Serviços separados de Peças &amp; Acessórios)</span>
+                  </label>
+                  {podeGerenciarServicos && filtroCatalogoOs === 'servico' && onNovoServicoCatalogo && (
+                    <button
+                      type="button"
+                      onClick={onNovoServicoCatalogo}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      <Plus size={12} />
+                      <span>Novo Serviço</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { id: 'servico', label: '🛠️ Serviços / Mão de Obra' },
+                      { id: 'peca', label: '🔧 Peças de Reposição' },
+                      { id: 'acessorio', label: '🔌 Acessórios' },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setFiltroCatalogoOs(t.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                        filtroCatalogoOs === t.id
+                          ? 'bg-sky-600 text-white'
+                          : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      {t.label} ({contagemCatalogoOs[t.id]})
+                    </button>
+                  ))}
+                </div>
+
                 <input
                   className="input-modal"
                   value={buscaItemEstoque}
                   onChange={(e) => setBuscaItemEstoque(e.target.value)}
-                  placeholder="Buscar por nome, código, modelo compatível..."
+                  placeholder={
+                    filtroCatalogoOs === 'servico'
+                      ? 'Buscar serviço ou mão de obra...'
+                      : filtroCatalogoOs === 'peca'
+                        ? 'Buscar peça por nome, código ou modelo compatível...'
+                        : 'Buscar acessório por nome ou código...'
+                  }
                 />
-                <div className="max-h-36 overflow-y-auto divide-y divide-slate-200 bg-white rounded-lg border border-slate-200">
-                  {estoqueFiltrado.map((prod) => (
-                    <div
-                      key={prod.id}
-                      className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-sky-50/60"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-slate-900 truncate">
-                          {prod.nome}{' '}
-                          <span className="text-[10px] font-mono text-slate-500">[{prod.codigo}]</span>
-                        </div>
-                        <div className="text-[11px] text-slate-600">
-                          {prod.tipo === 'servico'
-                            ? 'Serviço (Ilimitado)'
-                            : `Disp.: ${prod.quantidade} un`}
-                          {prod.modeloCompativel ? ` • ${prod.modeloCompativel}` : ''}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-xs font-black text-slate-900">
-                          {formatarMoeda(prod.precoVenda)}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleAdicionarItemDoEstoque(prod)}
-                          className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold cursor-pointer"
-                        >
-                          + Incluir
-                        </button>
-                      </div>
+                <div className="max-h-40 overflow-y-auto divide-y divide-slate-200 bg-white rounded-lg border border-slate-200">
+                  {estoqueFiltrado.length === 0 ? (
+                    <div className="p-3 text-center text-xs text-slate-500">
+                      Nenhum item encontrado nesta categoria.
                     </div>
-                  ))}
+                  ) : (
+                    estoqueFiltrado.map((prod) => (
+                      <div
+                        key={prod.id}
+                        className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-sky-50/60"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-slate-900 truncate">
+                            {prod.tipo === 'servico' ? '🛠️ ' : prod.tipo === 'peca' ? '🔧 ' : '🔌 '}
+                            {prod.nome}{' '}
+                            <span className="text-[10px] font-mono text-slate-500">[{prod.codigo}]</span>
+                          </div>
+                          <div className="text-[11px] text-slate-600">
+                            {prod.tipo === 'servico'
+                              ? 'Serviço / Mão de Obra'
+                              : `Disp.: ${prod.quantidade} un`}
+                            {prod.modeloCompativel ? ` • ${prod.modeloCompativel}` : ''}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-xs font-black text-slate-900 mr-1">
+                            {formatarMoeda(prod.precoVenda)}
+                          </span>
+                          {podeGerenciarServicos &&
+                            prod.tipo === 'servico' &&
+                            onEditarServicoCatalogo && (
+                              <button
+                                type="button"
+                                onClick={() => onEditarServicoCatalogo(prod)}
+                                className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+                                title="Editar serviço"
+                              >
+                                <Pencil size={12} />
+                              </button>
+                            )}
+                          <button
+                            type="button"
+                            onClick={() => handleAdicionarItemDoEstoque(prod)}
+                            className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold cursor-pointer"
+                          >
+                            + Incluir
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
                 </div>
               </div>
 

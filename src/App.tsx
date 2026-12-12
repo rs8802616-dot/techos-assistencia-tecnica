@@ -156,7 +156,7 @@ const TITULOS_ABAS: Record<AbaPrincipal, { titulo: string; buscaPlaceholder: str
   },
   pdv: {
     titulo: 'PDV Balcão',
-    buscaPlaceholder: 'Buscar peça, acessório ou serviço para lançar no caixa...',
+    buscaPlaceholder: 'Buscar acessório ou peça para lançar no caixa...',
   },
   estoque: {
     titulo: 'Estoque & Peças',
@@ -288,7 +288,9 @@ export default function App() {
   // UI e Navegação
   const [abaPrincipal, setAbaPrincipal] = useState<AbaPrincipal>('os');
   const [busca, setBusca] = useState('');
-  const [filtroTipoEstoque, setFiltroTipoEstoque] = useState<'todos' | TipoItemEstoque>('todos');
+  const [filtroTipoEstoque, setFiltroTipoEstoque] = useState<'todos' | 'peca' | 'acessorio'>(
+    'todos'
+  );
   const [filtroCategoriaEstoque, setFiltroCategoriaEstoque] = useState<string>('todas');
   const [apenasEstoqueBaixo, setApenasEstoqueBaixo] = useState<boolean>(false);
   const [menuAtivo, setMenuAtivo] = useState(false);
@@ -305,6 +307,9 @@ export default function App() {
   const [osParaFinalizar, setOsParaFinalizar] = useState<OrdemServico | null>(null);
 
   const [modalCadastroItem, setModalCadastroItem] = useState(false);
+  const [modoCadastroModal, setModoCadastroModal] = useState<'estoque_fisico' | 'servico'>(
+    'estoque_fisico'
+  );
   const [itemEstoqueEdicao, setItemEstoqueEdicao] = useState<ItemEstoque | null>(null);
   const [codigoInicialCadastro, setCodigoInicialCadastro] = useState('');
   const [modalReposicaoVisivel, setModalReposicaoVisivel] = useState(false);
@@ -716,8 +721,9 @@ export default function App() {
   );
 
   const resumoEstoque = useMemo(() => {
-    const ativos = estoque.filter((e) => e.ativo !== false);
-    const fisicos = ativos.filter((e) => !e.estoqueIlimitado);
+    const fisicos = estoque.filter(
+      (e) => e.ativo !== false && e.tipo !== 'servico' && !e.estoqueIlimitado
+    );
     const custoTotal = fisicos.reduce(
       (acc, it) => acc + (Number(it.precoCusto) || 0) * it.quantidade,
       0
@@ -727,7 +733,7 @@ export default function App() {
       0
     );
     return {
-      totalItens: ativos.length,
+      totalItens: fisicos.length,
       criticos: fisicos.filter((e) => e.quantidade <= e.estoqueMinimo).length,
       custoTotal,
       vendaTotal,
@@ -735,12 +741,11 @@ export default function App() {
   }, [estoque]);
 
   const contagemTiposEstoque = useMemo(() => {
-    const ativos = estoque.filter((e) => e.ativo !== false);
+    const fisicos = estoque.filter((e) => e.ativo !== false && e.tipo !== 'servico');
     return {
-      todos: ativos.length,
-      peca: ativos.filter((e) => e.tipo === 'peca').length,
-      acessorio: ativos.filter((e) => e.tipo === 'acessorio').length,
-      servico: ativos.filter((e) => e.tipo === 'servico').length,
+      todos: fisicos.length,
+      peca: fisicos.filter((e) => e.tipo === 'peca').length,
+      acessorio: fisicos.filter((e) => e.tipo === 'acessorio').length,
     };
   }, [estoque]);
 
@@ -786,7 +791,10 @@ export default function App() {
         buffer = '';
         if (codigo.length >= 3) {
           const encontrado = estoque.find(
-            (it) => it.codigo.toLowerCase() === codigo.toLowerCase() && it.ativo !== false
+            (it) =>
+              it.codigo.toLowerCase() === codigo.toLowerCase() &&
+              it.ativo !== false &&
+              it.tipo !== 'servico'
           );
           if (encontrado) {
             adicionarAoCarrinho(encontrado, 1);
@@ -811,12 +819,12 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [estoque, ordens]);
 
-  // Estoque filtrado
+  // Estoque filtrado (somente itens físicos: Peças e Acessórios; Serviços ficam exclusivos na OS)
   const estoqueFiltrado = useMemo(() => {
     const termo = busca.trim().toLowerCase();
     return estoque
       .filter((it) => {
-        if (it.ativo === false) return false;
+        if (it.ativo === false || it.tipo === 'servico') return false;
         if (filtroTipoEstoque !== 'todos' && it.tipo !== filtroTipoEstoque) return false;
         if (filtroCategoriaEstoque !== 'todas' && it.categoria !== filtroCategoriaEstoque) {
           return false;
@@ -844,7 +852,7 @@ export default function App() {
     const termo = busca.trim().toLowerCase();
     return estoque
       .filter((it) => {
-        if (it.ativo === false) return false;
+        if (it.ativo === false || it.tipo === 'servico') return false;
         if (filtroTipoEstoque !== 'todos' && it.tipo !== filtroTipoEstoque) return false;
         if (!termo) return true;
         return [
@@ -1301,8 +1309,12 @@ export default function App() {
     }
   };
 
-  // Carrinho Balcão
+  // Carrinho Balcão (exclusivo para Acessórios e Peças; Serviços são lançados na OS)
   const adicionarAoCarrinho = (prod: ItemEstoque, qtd = 1) => {
+    if (prod.tipo === 'servico') {
+      mostrarToast('Serviços são lançados apenas dentro da Ordem de Serviço.');
+      return;
+    }
     if (!prod.estoqueIlimitado && prod.quantidade <= 0 && !config.permitirVendaSemEstoque) {
       tocarSomAlerta(config.somAtivo);
       mostrarToast(`Estoque zerado para "${prod.nome}".`);
@@ -2223,6 +2235,7 @@ export default function App() {
                     onClick={() => {
                       setCodigoInicialCadastro('');
                       setItemEstoqueEdicao(null);
+                      setModoCadastroModal('estoque_fisico');
                       setModalCadastroItem(true);
                     }}
                     className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold cursor-pointer shadow-xs"
@@ -2413,9 +2426,8 @@ export default function App() {
                       {(
                         [
                           { id: 'todos', label: 'Todos' },
-                          { id: 'peca', label: 'Peças' },
                           { id: 'acessorio', label: 'Acessórios' },
-                          { id: 'servico', label: 'Serviços' },
+                          { id: 'peca', label: 'Peças' },
                         ] as const
                       ).map((t) => (
                         <button
@@ -2445,7 +2457,9 @@ export default function App() {
                             onDetectado: (cod) => {
                               const item = estoque.find(
                                 (e) =>
-                                  e.codigo.toLowerCase() === cod.toLowerCase() && e.ativo !== false
+                                  e.codigo.toLowerCase() === cod.toLowerCase() &&
+                                  e.ativo !== false &&
+                                  e.tipo !== 'servico'
                               );
                               if (item) {
                                 adicionarAoCarrinho(item, 1);
@@ -2582,7 +2596,7 @@ export default function App() {
                   <div className="card-kpi-item">
                     <div className="card-kpi-titulo">Itens Ativos</div>
                     <div className="card-kpi-valor text-slate-900">{resumoEstoque.totalItens}</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">Peças, acessórios e serv.</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">Peças e acessórios</div>
                   </div>
                   <div className="card-kpi-item">
                     <div className="card-kpi-titulo">Estoque Crítico</div>
@@ -2623,7 +2637,6 @@ export default function App() {
                         { id: 'todos', label: 'Todos' },
                         { id: 'peca', label: 'Peças' },
                         { id: 'acessorio', label: 'Acessórios' },
-                        { id: 'servico', label: 'Serviços' },
                       ] as const
                     ).map((t) => (
                       <button
@@ -2663,11 +2676,13 @@ export default function App() {
                       className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-bold bg-slate-50 text-slate-800 outline-none"
                     >
                       <option value="todas">Todas Categorias</option>
-                      {CATEGORIAS_ASSISTENCIA.map((cat) => (
-                        <option key={cat} value={cat}>
-                          {cat}
-                        </option>
-                      ))}
+                      {CATEGORIAS_ASSISTENCIA.filter((cat) => cat !== 'Serviços / Mão de Obra').map(
+                        (cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        )
+                      )}
                     </select>
 
                     {podeGerenciarEstoque && (
@@ -2686,7 +2701,7 @@ export default function App() {
                 {/* Tabela Limpa de Estoque */}
                 {estoqueFiltrado.length === 0 ? (
                   <div className="vazio">
-                    Nenhum item encontrado com os filtros atuais. Clique em <b>Novo Item</b> para cadastrar peças ou serviços.
+                    Nenhum item encontrado com os filtros atuais. Clique em <b>Novo Item</b> para cadastrar peças ou acessórios.
                   </div>
                 ) : (
                   <div className="bg-white border border-slate-200 rounded-2xl overflow-x-auto shadow-2xs">
@@ -2805,6 +2820,7 @@ export default function App() {
                                       type="button"
                                       onClick={() => {
                                         setItemEstoqueEdicao(item);
+                                        setModoCadastroModal('estoque_fisico');
                                         setModalCadastroItem(true);
                                       }}
                                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
@@ -2933,6 +2949,18 @@ export default function App() {
         onSalvarClienteRapido={handleSalvarClienteRapido}
         onSalvarOs={handleSalvarOs}
         onAbrirImprimir={(os) => setOsParaImprimir(os)}
+        podeGerenciarServicos={podeGerenciarEstoque}
+        onNovoServicoCatalogo={() => {
+          setCodigoInicialCadastro('');
+          setItemEstoqueEdicao(null);
+          setModoCadastroModal('servico');
+          setModalCadastroItem(true);
+        }}
+        onEditarServicoCatalogo={(srv) => {
+          setItemEstoqueEdicao(srv);
+          setModoCadastroModal('servico');
+          setModalCadastroItem(true);
+        }}
       />
 
       <ImprimirOsModal
@@ -2959,6 +2987,7 @@ export default function App() {
         visivel={podeGerenciarEstoque && modalCadastroItem}
         itemEdicao={itemEstoqueEdicao}
         codigoInicial={codigoInicialCadastro}
+        modoCatalogo={modoCadastroModal}
         onFechar={() => {
           setModalCadastroItem(false);
           setItemEstoqueEdicao(null);
@@ -3070,6 +3099,7 @@ export default function App() {
         onAbrirItemEstoque={(it) => {
           if (!podeGerenciarEstoque) return;
           setItemEstoqueEdicao(it);
+          setModoCadastroModal(it.tipo === 'servico' ? 'servico' : 'estoque_fisico');
           setModalCadastroItem(true);
         }}
       />

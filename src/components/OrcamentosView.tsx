@@ -409,6 +409,7 @@ const OrcamentoFormModal: React.FC<OrcamentoFormModalProps> = ({
   const [garantiaDias, setGarantiaDias] = useState<number>(config.garantiaPadraoDias || 90);
   const [validadeDias, setValidadeDias] = useState<number>(7);
   const [buscaItem, setBuscaItem] = useState('');
+  const [filtroTipoOrc, setFiltroTipoOrc] = useState<'servico' | 'peca' | 'acessorio'>('servico');
   const [avulsoTipo, setAvulsoTipo] = useState<'servico' | 'peca'>('servico');
   const [avulsoNome, setAvulsoNome] = useState('');
   const [avulsoQtd, setAvulsoQtd] = useState('1');
@@ -421,6 +422,7 @@ const OrcamentoFormModal: React.FC<OrcamentoFormModalProps> = ({
     if (!visivel) return;
     setErro('');
     setBuscaItem('');
+    setFiltroTipoOrc('servico');
     setAvulsoNome('');
     setAvulsoQtd('1');
     setAvulsoPreco('');
@@ -454,10 +456,19 @@ const OrcamentoFormModal: React.FC<OrcamentoFormModalProps> = ({
     }
   }, [visivel, orcEdicao, config.garantiaPadraoDias]);
 
+  const contagemTiposOrc = useMemo(() => {
+    const ativos = estoque.filter((e) => e.ativo !== false);
+    return {
+      servico: ativos.filter((e) => e.tipo === 'servico').length,
+      peca: ativos.filter((e) => e.tipo === 'peca').length,
+      acessorio: ativos.filter((e) => e.tipo === 'acessorio').length,
+    };
+  }, [estoque]);
+
   const estoqueFiltrado = useMemo(() => {
     const t = buscaItem.trim().toLowerCase();
-    const base = estoque.filter((e) => e.ativo !== false);
-    if (!t) return base.slice(0, 12);
+    const base = estoque.filter((e) => e.ativo !== false && e.tipo === filtroTipoOrc);
+    if (!t) return base.slice(0, 25);
     return base
       .filter((e) =>
         [e.codigo, e.nome, e.marca || '', e.modeloCompativel || '', e.categoria]
@@ -465,8 +476,8 @@ const OrcamentoFormModal: React.FC<OrcamentoFormModalProps> = ({
           .toLowerCase()
           .includes(t)
       )
-      .slice(0, 20);
-  }, [estoque, buscaItem]);
+      .slice(0, 30);
+  }, [estoque, buscaItem, filtroTipoOrc]);
 
   const totais = useMemo(
     () => calcularTotaisOs(itens, parseFloat(descontoStr.replace(',', '.')) || 0, 0, 'valor'),
@@ -722,17 +733,45 @@ const OrcamentoFormModal: React.FC<OrcamentoFormModalProps> = ({
             </div>
           </div>
 
-          {/* Busca no Estoque */}
+          {/* Busca separada por tipo */}
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
             <label className="rotulo-campo flex items-center gap-1.5">
               <Search size={13} />
-              <span>Incluir Peça ou Serviço do Estoque</span>
+              <span>Incluir Serviço ou Peça no Orçamento</span>
             </label>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { id: 'servico', label: '🛠️ Serviços' },
+                  { id: 'peca', label: '🔧 Peças' },
+                  { id: 'acessorio', label: '🔌 Acessórios' },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setFiltroTipoOrc(t.id)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                    filtroTipoOrc === t.id
+                      ? 'bg-sky-600 text-white'
+                      : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {t.label} ({contagemTiposOrc[t.id]})
+                </button>
+              ))}
+            </div>
             <input
               className="input-modal"
               value={buscaItem}
               onChange={(e) => setBuscaItem(e.target.value)}
-              placeholder="Buscar peça, acessório ou serviço..."
+              placeholder={
+                filtroTipoOrc === 'servico'
+                  ? 'Buscar serviço ou mão de obra...'
+                  : filtroTipoOrc === 'peca'
+                    ? 'Buscar peça de reposição...'
+                    : 'Buscar acessório...'
+              }
             />
             <div className="max-h-32 overflow-y-auto divide-y divide-slate-200 bg-white rounded-lg border border-slate-200">
               {estoqueFiltrado.map((prod) => (
