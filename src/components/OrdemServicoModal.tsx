@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Calculator,
   Camera,
   Check,
   Clock,
@@ -39,6 +40,7 @@ import {
   TipoFotoOS,
 } from '../types';
 import {
+  calcularDiasRestantesGarantia,
   calcularTotaisOs,
   formatarMoeda,
   formatarNumeroOs,
@@ -67,6 +69,7 @@ import {
 import { useVoltarHierarquico } from '../hooks/useVoltarHierarquico';
 import { PadraoDesbloqueioGrid } from './PadraoDesbloqueioGrid';
 import { AssinaturaCanvas } from './AssinaturaCanvas';
+import { CalculadoraPrecoReparoModal } from './CalculadoraPrecoReparoModal';
 
 interface OrdemServicoModalProps {
   visivel: boolean;
@@ -184,6 +187,7 @@ export const OrdemServicoModal: React.FC<OrdemServicoModalProps> = ({
   const [tipoDesconto, setTipoDesconto] = useState<'valor' | 'percentual'>('valor');
   const [descontoStr, setDescontoStr] = useState<string>('0');
   const [baixarPecasDoEstoque, setBaixarPecasDoEstoque] = useState<boolean>(true);
+  const [calculadoraRiscoAberta, setCalculadoraRiscoAberta] = useState<boolean>(false);
 
   // Aba 4: Histórico
   const [notaHistorico, setNotaHistorico] = useState<string>('');
@@ -904,25 +908,57 @@ export const OrdemServicoModal: React.FC<OrdemServicoModalProps> = ({
                       placeholder="Ex: Gaveta A2, Bandeja 04, Bancada 1..."
                     />
                   </div>
-                  {historicoImei.length > 0 && (
-                    <div className="sm:col-span-3 p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-950 space-y-0.5">
-                      <div className="font-extrabold flex items-center gap-1.5">
-                        <History size={13} className="text-indigo-600" />
-                        <span>
-                          Histórico encontrado para este IMEI/Série ({historicoImei.length}{' '}
-                          {historicoImei.length === 1 ? 'passagem anterior' : 'passagens anteriores'})
-                        </span>
+                  {historicoImei.length > 0 && (() => {
+                    const ultimaOs = historicoImei[0];
+                    const diasGarantiaRest = calcularDiasRestantesGarantia(
+                      ultimaOs.garantiaAte,
+                      obterDataLocalISO()
+                    );
+                    const defeitosPrevios = CHECKLIST_ITENS_PADRAO.filter(
+                      (it) => ultimaOs.checklistEntrada?.[it.chave] === 'defeito'
+                    ).map((it) => it.label);
+
+                    return (
+                      <div className="sm:col-span-3 p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-950 space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <div className="font-extrabold flex items-center gap-1.5">
+                            <History size={13} className="text-indigo-600" />
+                            <span>
+                              Passaporte do Aparelho: {historicoImei.length}{' '}
+                              {historicoImei.length === 1
+                                ? 'passagem anterior'
+                                : 'passagens anteriores'}{' '}
+                              por este IMEI/Série
+                            </span>
+                          </div>
+                          {diasGarantiaRest !== null && (
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                                diasGarantiaRest >= 0
+                                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                  : 'bg-slate-200 text-slate-700'
+                              }`}
+                            >
+                              {diasGarantiaRest >= 0
+                                ? `🛡️ Garantia Vigente (${diasGarantiaRest}d)`
+                                : `Garantia Expirada há ${Math.abs(diasGarantiaRest)}d`}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-indigo-900">
+                          Última OS: <b>{formatarNumeroOs(ultimaOs.numero)}</b> (
+                          {formatarDataIsoParaBr(ultimaOs.dataAbertura)}) —{' '}
+                          {ultimaOs.servicoExecutado || ultimaOs.defeitoRelatado}
+                        </div>
+                        {defeitosPrevios.length > 0 && (
+                          <div className="text-[11px] font-bold text-amber-900 bg-amber-100/80 border border-amber-300 rounded-lg px-2 py-1">
+                            ⚠️ Defeitos já apontados no check-in anterior:{' '}
+                            {defeitosPrevios.join(', ')}
+                          </div>
+                        )}
                       </div>
-                      <div className="text-[11px] text-indigo-800">
-                        Última OS: <b>{formatarNumeroOs(historicoImei[0].numero)}</b> (
-                        {formatarDataIsoParaBr(historicoImei[0].dataAbertura)}) —{' '}
-                        {historicoImei[0].servicoExecutado || historicoImei[0].defeitoRelatado}
-                        {historicoImei[0].garantiaAte
-                          ? ` • Garantia até ${formatarDataIsoParaBr(historicoImei[0].garantiaAte)}`
-                          : ''}
-                      </div>
-                    </div>
-                  )}
+                    );
+                  })()}
                   <div className="sm:col-span-3 space-y-1.5">
                     <label className="rotulo-campo">Defeito Relatado pelo Cliente *</label>
                     <textarea
@@ -1446,11 +1482,29 @@ export const OrdemServicoModal: React.FC<OrdemServicoModalProps> = ({
                     onChange={(e) => setGarantiaDias(Math.max(0, Number(e.target.value) || 0))}
                   />
                 </div>
-                <div className="flex items-end">
-                  <div className="w-full p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-xs flex justify-between items-center">
-                    <span className="font-bold text-emerald-800">Lucro Estimado OS:</span>
-                    <b className="text-emerald-900">{formatarMoeda(totais.lucroEstimadoOs)}</b>
-                  </div>
+                <div className="flex items-end gap-2">
+                  {operadorAtual.permissoes.ver_custo_lucro !== false ? (
+                    <div className="w-full p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-xs flex justify-between items-center gap-2">
+                      <div>
+                        <span className="font-bold text-emerald-800">Lucro Estimado: </span>
+                        <b className="text-emerald-900">{formatarMoeda(totais.lucroEstimadoOs)}</b>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setCalculadoraRiscoAberta(true)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-extrabold cursor-pointer shrink-0"
+                        title="Calcular preço seguro somando peça, frete, maquininha, comissão e risco de quebra"
+                      >
+                        <Calculator size={12} />
+                        <span>Calc. Preço</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="w-full p-2 rounded-lg bg-slate-100 border border-slate-200 text-xs flex justify-between items-center">
+                      <span className="font-bold text-slate-600">Total Orçado:</span>
+                      <b className="text-slate-900">{formatarMoeda(totais.valorTotal)}</b>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1628,49 +1682,51 @@ export const OrdemServicoModal: React.FC<OrdemServicoModalProps> = ({
                 </div>
               </div>
 
-              {/* Item Avulso */}
-              <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2">
-                <span className="rotulo-campo">Ou Lançar Serviço / Peça Avulsa Manual</span>
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                  <select
-                    className="input-modal sm:col-span-3"
-                    value={itemAvulsoTipo}
-                    onChange={(e) => setItemAvulsoTipo(e.target.value as 'servico' | 'peca')}
-                  >
-                    <option value="servico">Mão de Obra</option>
-                    <option value="peca">Peça Avulsa</option>
-                  </select>
-                  <input
-                    className="input-modal sm:col-span-4"
-                    value={itemAvulsoNome}
-                    onChange={(e) => setItemAvulsoNome(e.target.value)}
-                    placeholder="Ex: Reparo em placa / Limpeza"
-                  />
-                  <input
-                    type="number"
-                    min={1}
-                    className="input-modal sm:col-span-2"
-                    value={itemAvulsoQtd}
-                    onChange={(e) => setItemAvulsoQtd(e.target.value)}
-                  />
-                  <input
-                    type="number"
-                    step="0.01"
-                    min={0}
-                    className="input-modal sm:col-span-2"
-                    value={itemAvulsoPreco}
-                    onChange={(e) => setItemAvulsoPreco(e.target.value)}
-                    placeholder="R$ Unit"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAdicionarItemAvulso}
-                    className="sm:col-span-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center py-2 cursor-pointer"
-                  >
-                    <Plus size={16} />
-                  </button>
+              {/* Item Avulso (apenas se autorizado a alterar preço / lançar item avulso) */}
+              {operadorAtual.permissoes.alterar_preco !== false && (
+                <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2">
+                  <span className="rotulo-campo">Ou Lançar Serviço / Peça Avulsa Manual</span>
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                    <select
+                      className="input-modal sm:col-span-3"
+                      value={itemAvulsoTipo}
+                      onChange={(e) => setItemAvulsoTipo(e.target.value as 'servico' | 'peca')}
+                    >
+                      <option value="servico">Mão de Obra</option>
+                      <option value="peca">Peça Avulsa</option>
+                    </select>
+                    <input
+                      className="input-modal sm:col-span-4"
+                      value={itemAvulsoNome}
+                      onChange={(e) => setItemAvulsoNome(e.target.value)}
+                      placeholder="Ex: Reparo em placa / Limpeza"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      className="input-modal sm:col-span-2"
+                      value={itemAvulsoQtd}
+                      onChange={(e) => setItemAvulsoQtd(e.target.value)}
+                    />
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      className="input-modal sm:col-span-2"
+                      value={itemAvulsoPreco}
+                      onChange={(e) => setItemAvulsoPreco(e.target.value)}
+                      placeholder="R$ Unit"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAdicionarItemAvulso}
+                      className="sm:col-span-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center py-2 cursor-pointer"
+                    >
+                      <Plus size={16} />
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Itens do Orçamento */}
               <div className="border border-slate-200 rounded-xl overflow-hidden">
@@ -1731,7 +1787,13 @@ export const OrdemServicoModal: React.FC<OrdemServicoModalProps> = ({
                             type="number"
                             step="0.01"
                             min={0}
-                            className="w-24 px-2 py-1 rounded border border-slate-300 text-xs text-right font-bold"
+                            disabled={operadorAtual.permissoes.alterar_preco === false}
+                            title={
+                              operadorAtual.permissoes.alterar_preco === false
+                                ? 'Permissão de alterar preço bloqueada pelo Administrador'
+                                : 'Preço unitário'
+                            }
+                            className="w-24 px-2 py-1 rounded border border-slate-300 text-xs text-right font-bold disabled:bg-slate-100 disabled:text-slate-500"
                             value={it.precoUnitario}
                             onChange={(e) => {
                               const p = Math.max(0, Number(e.target.value) || 0);
@@ -1772,8 +1834,9 @@ export const OrdemServicoModal: React.FC<OrdemServicoModalProps> = ({
                   <div className="flex gap-1">
                     <select
                       value={tipoDesconto}
+                      disabled={operadorAtual.permissoes.dar_desconto === false}
                       onChange={(e) => setTipoDesconto(e.target.value as 'valor' | 'percentual')}
-                      className="px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold"
+                      className="px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold disabled:bg-slate-100"
                     >
                       <option value="valor">R$</option>
                       <option value="percentual">%</option>
@@ -1782,7 +1845,13 @@ export const OrdemServicoModal: React.FC<OrdemServicoModalProps> = ({
                       type="number"
                       step="0.01"
                       min={0}
-                      className="input-modal font-bold"
+                      disabled={operadorAtual.permissoes.dar_desconto === false}
+                      title={
+                        operadorAtual.permissoes.dar_desconto === false
+                          ? 'Concessão de desconto bloqueada pelo Administrador'
+                          : 'Valor do desconto'
+                      }
+                      className="input-modal font-bold disabled:bg-slate-100"
                       value={descontoStr}
                       onChange={(e) => setDescontoStr(e.target.value)}
                     />
@@ -1906,6 +1975,36 @@ export const OrdemServicoModal: React.FC<OrdemServicoModalProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Calculadora Inteligente de Precificação com Risco de Bancada */}
+      <CalculadoraPrecoReparoModal
+        visivel={calculadoraRiscoAberta}
+        custoInicial={
+          itens
+            .filter((i) => i.tipo === 'peca')
+            .reduce((acc, i) => acc + (i.precoCusto || 0) * i.quantidade, 0) || 120
+        }
+        nomeSugeridoInicial={`Mão de Obra — ${marca} ${modelo}`.trim()}
+        comissaoPadraoTecnico={
+          equipe.find((m) => m.id === tecnicoId)?.comissaoPercentual ?? 15
+        }
+        onFechar={() => setCalculadoraRiscoAberta(false)}
+        onAplicarNaOs={({ nomeServico, maoDeObraSugerida }) => {
+          setItens((prev) => [
+            ...prev,
+            {
+              id: gerarIdLocal('ios'),
+              tipo: 'servico',
+              nome: nomeServico,
+              quantidade: 1,
+              precoCusto: 0,
+              precoUnitario: maoDeObraSugerida,
+              subtotal: maoDeObraSugerida,
+              baixadoEstoque: false,
+            },
+          ]);
+        }}
+      />
 
       {/* Lightbox Zoom Foto */}
       {fotoZoomSrc && (

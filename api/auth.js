@@ -85,6 +85,68 @@ export function resolverRolePorCargo(cargo) {
   return 'tecnico';
 }
 
+export const CHAVES_PERMISSOES_SERVIDOR = [
+  'abrir_os',
+  'editar_os',
+  'finalizar_os',
+  'gerenciar_orcamentos',
+  'gerenciar_garantias',
+  'vender_balcao',
+  'gestao_caixa',
+  'dar_desconto',
+  'alterar_preco',
+  'estornar_venda',
+  'reimprimir_comprovante',
+  'gerenciar_estoque',
+  'repor_estoque',
+  'excluir_estoque',
+  'imprimir_etiquetas',
+  'gerenciar_clientes',
+  'ver_custo_lucro',
+  'gerenciar_despesas',
+  'ver_relatorios',
+  'configuracoes',
+];
+
+export function sanitizarPermissoesOperadorServidor(raw, role = 'loja') {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const roleNorm = String(role || '').toLowerCase();
+  const ehAdmin = ['master', 'dono', 'admin', 'admin_loja'].includes(roleNorm);
+  /** @type {Record<string, boolean>} */
+  const out = {};
+  let temAlguma = false;
+  for (const chave of CHAVES_PERMISSOES_SERVIDOR) {
+    if (typeof raw[chave] === 'boolean') {
+      out[chave] = raw[chave];
+      temAlguma = true;
+    }
+  }
+  if (!temAlguma) return null;
+  if (!ehAdmin) {
+    out.configuracoes = false;
+  }
+  return out;
+}
+
+export function resolverPermissoesSalvasBootstrap(bootstrapDoc, credDoc, operadorId, role) {
+  const roleNorm = String(role || '').toLowerCase();
+  if (['master', 'dono', 'admin', 'admin_loja'].includes(roleNorm)) {
+    return null;
+  }
+  const opId = String(operadorId || '').trim();
+  const mapaEquipe =
+    bootstrapDoc?.permissoesEquipe && typeof bootstrapDoc.permissoesEquipe === 'object'
+      ? bootstrapDoc.permissoesEquipe
+      : null;
+  const candidatas =
+    opId === 'membro_loja' || roleNorm === 'loja'
+      ? bootstrapDoc?.lojaPermissoes || mapaEquipe?.[opId] || credDoc?.permissoes || null
+      : mapaEquipe?.[opId] || credDoc?.permissoes || null;
+  return sanitizarPermissoesOperadorServidor(candidatas, roleNorm);
+}
+
 export function validarPoliticaSenhaServidor(senha, usuario = '') {
   const s = String(senha || '');
   if (s.length < 8) {
@@ -944,6 +1006,20 @@ export default async function handler(req, res) {
 
     const ehAdminSessao = Boolean(sessaoValida && isSessaoAdmin(sessao));
     const lojaSenhaRevogada = Boolean(bootstrapDoc?.lojaSenhaRevogada);
+    const sessaoComPerms = sessaoValida
+      ? {
+          ...sessao,
+          permissoes:
+            resolverPermissoesSalvasBootstrap(
+              bootstrapDoc,
+              null,
+              sessao?.operadorId,
+              sessao?.role
+            ) ||
+            sessao?.permissoes ||
+            null,
+        }
+      : null;
 
     return res.status(200).json({
       ok: true,
@@ -957,8 +1033,12 @@ export default async function handler(req, res) {
       lojaUsuarioRevogado: lojaSenhaRevogada ? bootstrapDoc?.lojaUsuario || null : null,
       adminUsuario: ehAdminSessao ? bootstrapDoc?.adminUsuario || null : null,
       lojaUsuario: ehAdminSessao ? bootstrapDoc?.lojaUsuario || null : null,
+      lojaPermissoes: ehAdminSessao
+        ? sanitizarPermissoesOperadorServidor(bootstrapDoc?.lojaPermissoes, 'loja')
+        : undefined,
+      permissoesEquipe: ehAdminSessao ? bootstrapDoc?.permissoesEquipe || null : undefined,
       databaseId: dbId,
-      sessao: sessaoValida ? resumirSessaoPublica(sessao) : null,
+      sessao: sessaoComPerms ? resumirSessaoPublica(sessaoComPerms) : null,
     });
   }
 
@@ -975,7 +1055,15 @@ export default async function handler(req, res) {
         sessao: null,
       });
     }
-    const check = await validarSessaoServidor(sa, accessToken, sessao);
+    const [check, bootSessao] = await Promise.all([
+      validarSessaoServidor(sa, accessToken, sessao),
+      lerDocFirestore(
+        sa,
+        accessToken,
+        'config_sistema',
+        `bootstrap_${sanitizarChaveLockout(sessao.lojaId || lojaId)}`
+      ).catch(() => null),
+    ]);
     if (!check.valida) {
       res.setHeader('Set-Cookie', montarHeaderSetCookieSessao('', req, 0));
       return res.status(200).json({
@@ -986,11 +1074,18 @@ export default async function handler(req, res) {
         sessao: null,
       });
     }
+    const sessaoAtualizada = {
+      ...sessao,
+      permissoes:
+        resolverPermissoesSalvasBootstrap(bootSessao, null, sessao.operadorId, sessao.role) ||
+        sessao.permissoes ||
+        null,
+    };
     return res.status(200).json({
       ok: true,
       autenticado: true,
       sessaoEncerrada: false,
-      sessao: resumirSessaoPublica(sessao),
+      sessao: resumirSessaoPublica(sessaoAtualizada),
     });
   }
 
@@ -1045,7 +1140,15 @@ export default async function handler(req, res) {
     if (!sessao) {
       return res.status(401).json({ ok: false, error: 'Sessão expirada ou ausente.' });
     }
-    const check = await validarSessaoServidor(sa, accessToken, sessao);
+    const [check, bootRen] = await Promise.all([
+      validarSessaoServidor(sa, accessToken, sessao),
+      lerDocFirestore(
+        sa,
+        accessToken,
+        'config_sistema',
+        `bootstrap_${sanitizarChaveLockout(sessao.lojaId || lojaId)}`
+      ).catch(() => null),
+    ]);
     if (!check.valida) {
       res.setHeader('Set-Cookie', montarHeaderSetCookieSessao('', req, 0));
       return res.status(401).json({
@@ -1054,6 +1157,13 @@ export default async function handler(req, res) {
         error: check.motivo || 'Sessão encerrada por segurança.',
       });
     }
+    const sessaoAtualizada = {
+      ...sessao,
+      permissoes:
+        resolverPermissoesSalvasBootstrap(bootRen, null, sessao.operadorId, sessao.role) ||
+        sessao.permissoes ||
+        null,
+    };
     const customToken = criarFirebaseCustomToken(sa, sessao.uid, {
       role: sessao.role,
       ...(isSessaoMaster(sessao) ? { is_master: true } : {}),
@@ -1066,7 +1176,7 @@ export default async function handler(req, res) {
       ok: true,
       customToken,
       databaseId: dbId,
-      sessao: resumirSessaoPublica(sessao),
+      sessao: resumirSessaoPublica(sessaoAtualizada),
     });
   }
 
@@ -1412,7 +1522,15 @@ export default async function handler(req, res) {
       });
     }
 
-    await limparLockout(sa, accessToken, lockoutKey);
+    const [, bootLogin] = await Promise.all([
+      limparLockout(sa, accessToken, lockoutKey),
+      lerDocFirestore(
+        sa,
+        accessToken,
+        'config_sistema',
+        `bootstrap_${sanitizarChaveLockout(cred.lojaId || lojaId)}`
+      ).catch(() => null),
+    ]);
 
     const sessaoId = crypto.randomBytes(16).toString('hex');
     const claims = {
@@ -1422,11 +1540,18 @@ export default async function handler(req, res) {
       nome: String(cred.nome || usuario),
       operadorId: String(cred.operadorId || 'membro_dono'),
     };
+    const permissoesSessao = resolverPermissoesSalvasBootstrap(
+      bootLogin,
+      cred,
+      claims.operadorId,
+      claims.role
+    );
     const sessaoPayload = {
       ...claims,
       uid: String(cred.uid || `uid_${lojaId}_${claims.operadorId}`),
       lojaNome: String(cred.lojaNome || 'Minha Assistência Técnica'),
       sessaoId,
+      ...(permissoesSessao ? { permissoes: permissoesSessao } : {}),
     };
 
     const tokenCookie = assinarTokenSessao(sessaoPayload, segredoSessao);
@@ -1525,11 +1650,18 @@ export default async function handler(req, res) {
       nome: String(credAtual.nome || 'Loja / Funcionário'),
       operadorId: String(credAtual.operadorId || 'membro_loja'),
     };
+    const permissoesRedef = resolverPermissoesSalvasBootstrap(
+      bootstrapDoc,
+      credAtual,
+      claims.operadorId,
+      claims.role
+    );
     const sessaoPayload = {
       ...claims,
       uid: String(credAtual.uid || `uid_${lojaId}_membro_loja`),
       lojaNome: String(credAtual.lojaNome || 'Minha Assistência Técnica'),
       sessaoId,
+      ...(permissoesRedef ? { permissoes: permissoesRedef } : {}),
     };
 
     const tokenCookie = assinarTokenSessao(sessaoPayload, segredoSessao);
@@ -1798,6 +1930,8 @@ export default async function handler(req, res) {
       lojaSenhaRevogada: Boolean(bootstrapDoc?.lojaSenhaRevogada),
       lojaUsuario: bootstrapDoc?.lojaUsuario || null,
       adminUsuario: bootstrapDoc?.adminUsuario || null,
+      lojaPermissoes: sanitizarPermissoesOperadorServidor(bootstrapDoc?.lojaPermissoes, 'loja'),
+      permissoesEquipe: bootstrapDoc?.permissoesEquipe || null,
     });
   }
 
@@ -2026,6 +2160,109 @@ export default async function handler(req, res) {
     });
   }
 
+  if (acao === 'salvar_permissoes_operador') {
+    const sessao = lerSessaoCookie(req, segredoSessao);
+    if (!isSessaoAdmin(sessao)) {
+      return res.status(403).json({
+        ok: false,
+        error: 'Apenas o Dono / Administrador autenticado pode alterar permissões de acesso.',
+      });
+    }
+
+    const lojaAlvo = sanitizarChaveLockout(sessao.lojaId || lojaId);
+    const operadorId = sanitizarTextoCurto(body?.operadorId || 'membro_loja', 60) || 'membro_loja';
+    const cargo = sanitizarTextoCurto(body?.cargo || 'Loja / Funcionário', 80);
+    const roleAlvo =
+      operadorId === 'membro_dono' ? 'dono' : resolverRolePorCargo(cargo || 'Loja / Funcionário');
+
+    if (operadorId === 'membro_dono') {
+      return res.status(400).json({
+        ok: false,
+        error: 'O Administrador principal sempre possui acesso total ao sistema.',
+      });
+    }
+
+    const permissoesLimpas = sanitizarPermissoesOperadorServidor(body?.permissoes, roleAlvo);
+    if (!permissoesLimpas) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Informe um conjunto válido de permissões.',
+      });
+    }
+
+    const bootstrapDocId = `bootstrap_${lojaAlvo}`;
+    const bootstrapAtual =
+      (await lerDocFirestore(sa, accessToken, 'config_sistema', bootstrapDocId).catch(() => null)) ||
+      { lojaId: lojaAlvo, adminInicializado: true };
+
+    const agoraIso = new Date().toISOString();
+    const mapaEquipeAtual =
+      bootstrapAtual.permissoesEquipe && typeof bootstrapAtual.permissoesEquipe === 'object'
+        ? { ...bootstrapAtual.permissoesEquipe }
+        : {};
+    mapaEquipeAtual[operadorId] = permissoesLimpas;
+
+    const novoBootstrap = {
+      ...bootstrapAtual,
+      lojaId: lojaAlvo,
+      ...(operadorId === 'membro_loja' ? { lojaPermissoes: permissoesLimpas } : {}),
+      permissoesEquipe: mapaEquipeAtual,
+      atualizadoEm: agoraIso,
+    };
+
+    const usuarioCred = normalizarIdentificador(
+      body?.usuario || (operadorId === 'membro_loja' ? bootstrapAtual?.lojaUsuario || '' : '')
+    );
+
+    const tarefas = [
+      gravarDocFirestore(sa, accessToken, 'config_sistema', bootstrapDocId, novoBootstrap),
+    ];
+
+    if (usuarioCred) {
+      const credId = montarIdCredencial(lojaAlvo, usuarioCred);
+      const credExistente = await lerDocFirestore(
+        sa,
+        accessToken,
+        'credenciais_acesso',
+        credId
+      ).catch(() => null);
+      if (credExistente) {
+        tarefas.push(
+          gravarDocFirestore(sa, accessToken, 'credenciais_acesso', credId, {
+            ...credExistente,
+            permissoes: permissoesLimpas,
+            atualizadoEm: agoraIso,
+          })
+        );
+      }
+    }
+
+    const qtdLiberadas = Object.entries(permissoesLimpas).filter(
+      ([k, v]) => k !== 'configuracoes' && v === true
+    ).length;
+
+    tarefas.push(
+      registrarAuditoriaSeguranca(sa, accessToken, lojaAlvo, {
+        usuario: sessao.usuario,
+        nome: sessao.nome,
+        role: sessao.role,
+        acao: 'PERMISSOES_ATUALIZADAS',
+        sucesso: true,
+        motivo: `Permissões de "${usuarioCred || operadorId}" atualizadas (${qtdLiberadas} função(ões) liberada(s))`,
+        dispositivoInfo,
+        ipMascarado,
+      })
+    );
+
+    await Promise.all(tarefas);
+
+    return res.status(200).json({
+      ok: true,
+      operadorId,
+      permissoes: permissoesLimpas,
+    });
+  }
+
   if (acao === 'cadastrar_ou_atualizar_credencial') {
     const sessao = lerSessaoCookie(req, segredoSessao);
     if (!isSessaoAdmin(sessao)) {
@@ -2102,6 +2339,13 @@ export default async function handler(req, res) {
     const uid = `uid_${lojaAlvo}_${sanitizarChaveLockout(operadorId)}`;
     const senhaHash = criarHashSenhaPbkdf2(senha);
     const agoraIso = new Date().toISOString();
+    const permissoesEnviadas = sanitizarPermissoesOperadorServidor(
+      body?.permissoes ||
+        (operadorId === 'membro_loja'
+          ? bootstrapAtual?.lojaPermissoes
+          : bootstrapAtual?.permissoesEquipe?.[operadorId]),
+      role
+    );
 
     const operacoes = [
       gravarDocFirestore(
@@ -2121,6 +2365,7 @@ export default async function handler(req, res) {
           ativo: body?.ativo !== false,
           senhaRevogada: false,
           senhaHash,
+          ...(permissoesEnviadas ? { permissoes: permissoesEnviadas } : {}),
           atualizadoEm: agoraIso,
         }
       ),
@@ -2150,6 +2395,7 @@ export default async function handler(req, res) {
           ...bootstrapAtual,
           lojaUsuario: usuario,
           lojaSenhaRevogada: false,
+          ...(permissoesEnviadas ? { lojaPermissoes: permissoesEnviadas } : {}),
         })
       );
     } else if (operadorId === 'membro_dono' && bootstrapAtual) {

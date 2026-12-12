@@ -7,29 +7,196 @@ export type CargoEquipe =
   | 'Atendente / Caixa';
 
 export interface PermissoesMembro {
+  // 1. Bancada, OS, Orçamentos & Garantias
   abrir_os: boolean;
   editar_os: boolean;
   finalizar_os: boolean;
+  gerenciar_orcamentos: boolean;
+  gerenciar_garantias: boolean;
+
+  // 2. PDV Balcão & Caixa / Turno
   vender_balcao: boolean;
   gestao_caixa: boolean;
   dar_desconto: boolean;
+  alterar_preco: boolean;
   estornar_venda: boolean;
+  reimprimir_comprovante: boolean;
+
+  // 3. Estoque, Etiquetas & Clientes
   gerenciar_estoque: boolean;
+  repor_estoque: boolean;
+  excluir_estoque: boolean;
+  imprimir_etiquetas: boolean;
   gerenciar_clientes: boolean;
+
+  // 4. Financeiro, Custos, Relatórios & Admin
+  ver_custo_lucro: boolean;
+  gerenciar_despesas: boolean;
   ver_relatorios: boolean;
   configuracoes: boolean;
 }
+
+export type ChavePermissaoConfiguravelLoja = Exclude<keyof PermissoesMembro, 'configuracoes'>;
+
+export interface ItemCatalogoPermissao {
+  key: ChavePermissaoConfiguravelLoja;
+  titulo: string;
+  descricao: string;
+  sensivel?: boolean;
+}
+
+export interface CategoriaCatalogoPermissao {
+  id: string;
+  titulo: string;
+  itens: ItemCatalogoPermissao[];
+}
+
+export const CATALOGO_PERMISSOES_ASSISTENCIA: readonly CategoriaCatalogoPermissao[] = [
+  {
+    id: 'os_bancada',
+    titulo: '1. Bancada, OS & Garantias',
+    itens: [
+      {
+        key: 'abrir_os',
+        titulo: 'Abrir Nova OS & Check-in',
+        descricao: 'Registrar entrada de aparelho, checklist, fotos e senha',
+      },
+      {
+        key: 'editar_os',
+        titulo: 'Editar OS, Laudo & Peças',
+        descricao: 'Atualizar diagnóstico técnico, status, peças e serviços',
+      },
+      {
+        key: 'finalizar_os',
+        titulo: 'Finalizar & Entregar OS',
+        descricao: 'Receber pagamento na retirada e ativar prazo de garantia',
+      },
+      {
+        key: 'gerenciar_orcamentos',
+        titulo: 'Orçamentos Rápidos (Pré-OS)',
+        descricao: 'Criar orçamentos, enviar no WhatsApp e converter em OS',
+      },
+      {
+        key: 'gerenciar_garantias',
+        titulo: 'Garantias & Retorno',
+        descricao: 'Consultar garantias vigentes e abrir OS de retorno',
+      },
+    ],
+  },
+  {
+    id: 'pdv_caixa',
+    titulo: '2. PDV Balcão & Caixa / Turno',
+    itens: [
+      {
+        key: 'vender_balcao',
+        titulo: 'Vender no PDV Balcão',
+        descricao: 'Vender acessórios e peças no caixa rápido',
+      },
+      {
+        key: 'gestao_caixa',
+        titulo: 'Caixa / Turno & Sangrias',
+        descricao: 'Abrir/fechar turno de caixa, suprimentos e sangrias',
+      },
+      {
+        key: 'dar_desconto',
+        titulo: 'Conceder Desconto (PDV e OS)',
+        descricao: 'Aplicar desconto em R$ ou % nas vendas e ordens',
+      },
+      {
+        key: 'alterar_preco',
+        titulo: 'Alterar Preço / Item Avulso',
+        descricao: 'Mudar preço unitário ou lançar item avulso na OS',
+      },
+      {
+        key: 'estornar_venda',
+        titulo: 'Estornar / Cancelar Vendas',
+        descricao: 'Cancelar venda concluída com devolução ao estoque',
+        sensivel: true,
+      },
+      {
+        key: 'reimprimir_comprovante',
+        titulo: 'Imprimir 2ª Via & Termos',
+        descricao: 'Imprimir via A4, cupom térmico e etiqueta de bancada',
+      },
+    ],
+  },
+  {
+    id: 'estoque_clientes',
+    titulo: '3. Estoque, Etiquetas & Clientes',
+    itens: [
+      {
+        key: 'gerenciar_estoque',
+        titulo: 'Cadastrar & Editar Peças/Serviços',
+        descricao: 'Criar ou alterar peças, acessórios, serviços e fotos',
+      },
+      {
+        key: 'repor_estoque',
+        titulo: 'Entrada / Reposição de Lote',
+        descricao: 'Lançar chegada de mercadorias e somar quantidades',
+      },
+      {
+        key: 'excluir_estoque',
+        titulo: 'Excluir Itens do Catálogo',
+        descricao: 'Remover peças, acessórios ou serviços cadastrados',
+        sensivel: true,
+      },
+      {
+        key: 'imprimir_etiquetas',
+        titulo: 'Gerar Etiquetas de Código/Preço',
+        descricao: 'Imprimir etiquetas térmicas para gôndola e peças',
+      },
+      {
+        key: 'gerenciar_clientes',
+        titulo: 'Clientes, Fiado & Anti-Abandono',
+        descricao: 'Cadastrar clientes, receber fiado e cobrar retirada',
+      },
+    ],
+  },
+  {
+    id: 'financeiro_relatorios',
+    titulo: '4. Custos, Despesas & Relatórios',
+    itens: [
+      {
+        key: 'ver_custo_lucro',
+        titulo: 'Ver Preço de Custo & Margem',
+        descricao: 'Exibir custo de compra das peças e calculadora de margem',
+        sensivel: true,
+      },
+      {
+        key: 'gerenciar_despesas',
+        titulo: 'Lançar Despesas da Loja',
+        descricao: 'Registrar contas, fretes de peças e gastos operacionais',
+        sensivel: true,
+      },
+      {
+        key: 'ver_relatorios',
+        titulo: 'Relatórios, DRE & Gráficos BI',
+        descricao: 'Ver faturamento total, comissões e lucro líquido real',
+        sensivel: true,
+      },
+    ],
+  },
+];
 
 export const PERMISSOES_DONO_PADRAO: PermissoesMembro = {
   abrir_os: true,
   editar_os: true,
   finalizar_os: true,
+  gerenciar_orcamentos: true,
+  gerenciar_garantias: true,
   vender_balcao: true,
   gestao_caixa: true,
   dar_desconto: true,
+  alterar_preco: true,
   estornar_venda: true,
+  reimprimir_comprovante: true,
   gerenciar_estoque: true,
+  repor_estoque: true,
+  excluir_estoque: true,
+  imprimir_etiquetas: true,
   gerenciar_clientes: true,
+  ver_custo_lucro: true,
+  gerenciar_despesas: true,
   ver_relatorios: true,
   configuracoes: true,
 };
@@ -38,12 +205,21 @@ export const PERMISSOES_TECNICO_PADRAO: PermissoesMembro = {
   abrir_os: true,
   editar_os: true,
   finalizar_os: false,
+  gerenciar_orcamentos: true,
+  gerenciar_garantias: true,
   vender_balcao: true,
   gestao_caixa: false,
   dar_desconto: false,
+  alterar_preco: false,
   estornar_venda: false,
+  reimprimir_comprovante: true,
   gerenciar_estoque: true,
+  repor_estoque: true,
+  excluir_estoque: false,
+  imprimir_etiquetas: true,
   gerenciar_clientes: true,
+  ver_custo_lucro: false,
+  gerenciar_despesas: false,
   ver_relatorios: false,
   configuracoes: false,
 };
@@ -52,12 +228,21 @@ export const PERMISSOES_ATENDENTE_PADRAO: PermissoesMembro = {
   abrir_os: true,
   editar_os: true,
   finalizar_os: true,
+  gerenciar_orcamentos: true,
+  gerenciar_garantias: true,
   vender_balcao: true,
   gestao_caixa: true,
   dar_desconto: true,
+  alterar_preco: false,
   estornar_venda: false,
+  reimprimir_comprovante: true,
   gerenciar_estoque: false,
+  repor_estoque: false,
+  excluir_estoque: false,
+  imprimir_etiquetas: true,
   gerenciar_clientes: true,
+  ver_custo_lucro: false,
+  gerenciar_despesas: false,
   ver_relatorios: false,
   configuracoes: false,
 };
@@ -66,15 +251,43 @@ export const PERMISSOES_LOJA_FUNCIONARIO_PADRAO: PermissoesMembro = {
   abrir_os: true,
   editar_os: true,
   finalizar_os: true,
+  gerenciar_orcamentos: true,
+  gerenciar_garantias: true,
   vender_balcao: true,
   gestao_caixa: true,
   dar_desconto: false,
+  alterar_preco: false,
   estornar_venda: false,
+  reimprimir_comprovante: true,
   gerenciar_estoque: false,
+  repor_estoque: false,
+  excluir_estoque: false,
+  imprimir_etiquetas: true,
   gerenciar_clientes: true,
+  ver_custo_lucro: false,
+  gerenciar_despesas: false,
   ver_relatorios: false,
   configuracoes: false,
 };
+
+export function normalizarPermissoesMembro(
+  parcial?: Partial<Record<keyof PermissoesMembro, unknown>> | null,
+  base: PermissoesMembro = PERMISSOES_LOJA_FUNCIONARIO_PADRAO,
+  forcarSemConfiguracoes = false
+): PermissoesMembro {
+  const out: PermissoesMembro = { ...base };
+  if (parcial && typeof parcial === 'object') {
+    for (const chave of Object.keys(base) as Array<keyof PermissoesMembro>) {
+      if (typeof parcial[chave] === 'boolean') {
+        out[chave] = parcial[chave] as boolean;
+      }
+    }
+  }
+  if (forcarSemConfiguracoes) {
+    out.configuracoes = false;
+  }
+  return out;
+}
 
 export interface MembroEquipe {
   id: string;

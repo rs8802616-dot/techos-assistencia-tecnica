@@ -7,6 +7,7 @@ import {
   PERMISSOES_LOJA_FUNCIONARIO_PADRAO,
   PERMISSOES_TECNICO_PADRAO,
   PermissoesMembro,
+  normalizarPermissoesMembro,
 } from '../types';
 import { auth, firebaseConfigurado } from './firebase';
 import { obterDescricaoDispositivo } from '../utils/security';
@@ -68,6 +69,10 @@ export interface RespostaAuthServidor {
   adminUsuario?: string | null;
   lojaUsuario?: string | null;
   lojaNome?: string | null;
+  lojaPermissoes?: Partial<PermissoesMembro> | null;
+  permissoesEquipe?: Record<string, Partial<PermissoesMembro>> | null;
+  operadorId?: string;
+  permissoes?: Partial<PermissoesMembro> | null;
   uid?: string;
   usuario?: string;
   role?: string;
@@ -144,14 +149,19 @@ export function obterPermissoesPorRole(role: string): {
 }
 
 /**
- * Monta o operador ativo estritamente a partir da claim assinada pelo servidor (`sessao.role`),
- * impedindo que alterações em localStorage ou lista de equipe elevem privilégios no frontend.
+ * Monta o operador ativo estritamente a partir da claim assinada pelo servidor (`sessao.role` e
+ * `sessao.permissoes`), impedindo que alterações em localStorage ou lista de equipe elevem privilégios.
  */
 export function montarMembroDaSessao(
   sessao: SessaoServidor,
   equipeLocal: MembroEquipe[]
 ): MembroEquipe {
-  const { cargo, permissoes } = obterPermissoesPorRole(sessao.role);
+  const { cargo, permissoes: permissoesBase } = obterPermissoesPorRole(sessao.role);
+  const roleNorm = String(sessao.role || '').toLowerCase();
+  const ehAdmin = ['master', 'dono', 'admin', 'admin_loja'].includes(roleNorm);
+  const permissoes = ehAdmin
+    ? permissoesBase
+    : normalizarPermissoesMembro(sessao.permissoes, permissoesBase, true);
   const existente = equipeLocal.find(
     (m) => m.id === sessao.operadorId || m.usuario === sessao.usuario
   );
@@ -413,9 +423,25 @@ export async function cadastrarOuAtualizarCredencialServidor(params: {
   operadorId: string;
   lojaId?: string;
   ativo?: boolean;
+  permissoes?: Partial<PermissoesMembro>;
 }): Promise<RespostaAuthServidor> {
   return requisitarAuth({
     acao: 'cadastrar_ou_atualizar_credencial',
+    ...params,
+    lojaId: params.lojaId || obterLojaIdAtual(),
+    dispositivoInfo: obterDescricaoDispositivo(),
+  });
+}
+
+export async function salvarPermissoesOperadorServidor(params: {
+  operadorId: string;
+  usuario?: string;
+  cargo?: string;
+  permissoes: PermissoesMembro;
+  lojaId?: string;
+}): Promise<RespostaAuthServidor> {
+  return requisitarAuth({
+    acao: 'salvar_permissoes_operador',
     ...params,
     lojaId: params.lojaId || obterLojaIdAtual(),
     dispositivoInfo: obterDescricaoDispositivo(),

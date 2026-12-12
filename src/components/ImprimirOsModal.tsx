@@ -28,7 +28,9 @@ export const ImprimirOsModal: React.FC<ImprimirOsModalProps> = ({
   config,
   onFechar,
 }) => {
-  const [formato, setFormato] = useState<'a4' | 'termica80' | 'termica58'>('a4');
+  const [formato, setFormato] = useState<'a4' | 'termica80' | 'termica58' | 'etiqueta_bancada'>(
+    'a4'
+  );
 
   useVoltarHierarquico(visivel && Boolean(os), onFechar);
 
@@ -40,6 +42,8 @@ export const ImprimirOsModal: React.FC<ImprimirOsModalProps> = ({
   const handleImprimir = () => {
     if (formato === 'a4') {
       imprimirDocumentoA4('area-impressao-os-a4', `OS_${numOs}_${os.clienteNome}`);
+    } else if (formato === 'etiqueta_bancada') {
+      imprimirCupomTermico('area-impressao-etiqueta-bancada', '58mm', `Etiqueta_${numOs}`);
     } else {
       imprimirCupomTermico(
         'area-impressao-os-termica',
@@ -218,12 +222,13 @@ export const ImprimirOsModal: React.FC<ImprimirOsModalProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2.5">
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
                 { id: 'a4', label: '📄 Folha A4 (2 Vias)' },
                 { id: 'termica80', label: '🧾 Térmica 80mm' },
                 { id: 'termica58', label: '🧾 Térmica 58mm' },
+                { id: 'etiqueta_bancada', label: '🏷️ Etiqueta Aparelho (Bancada)' },
               ] as const
             ).map((op) => (
               <button
@@ -279,6 +284,73 @@ export const ImprimirOsModal: React.FC<ImprimirOsModalProps> = ({
               ✂️------------------------------------------- Recorte Aqui -------------------------------------------✂️
             </div>
             {renderViaA4('2ª Via — Cliente', false)}
+          </div>
+        ) : formato === 'etiqueta_bancada' ? (
+          <div className="flex flex-col items-center gap-2 bg-slate-100 p-4 rounded-xl">
+            <div className="text-xs font-bold text-slate-600 text-center">
+              Etiqueta compacta para colar atrás do aparelho ou no saquinho de peças/parafusos:
+            </div>
+            <div
+              id="area-impressao-etiqueta-bancada"
+              className="bg-white border-2 border-slate-900 rounded-lg p-3 text-slate-900 space-y-1.5"
+              style={{ width: '255px', fontFamily: 'monospace', fontSize: '11px' }}
+            >
+              <div className="flex items-center justify-between border-b-2 border-slate-900 pb-1">
+                <span className="font-black text-base tracking-tight">{numOs}</span>
+                <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white text-[10px] font-black uppercase">
+                  {os.prioridade === 'urgente'
+                    ? '🔥 URGENTE'
+                    : os.prioridade === 'alta'
+                      ? '⚡ ALTA'
+                      : formatarDataIsoParaBr(os.dataAbertura)}
+                </span>
+              </div>
+
+              {os.aparelho.localizacaoBancada && (
+                <div className="bg-slate-900 text-white px-2 py-0.5 rounded font-black text-center text-xs">
+                  GAVETA / CAIXA: {os.aparelho.localizacaoBancada}
+                </div>
+              )}
+
+              <div>
+                <b>CLIENTE:</b> {os.clienteNome}
+                {os.clienteTelefone ? ` (${os.clienteTelefone})` : ''}
+              </div>
+              <div>
+                <b>APARELHO:</b> {os.aparelho.marca} {os.aparelho.modelo}
+                {os.aparelho.cor ? ` • ${os.aparelho.cor}` : ''}
+              </div>
+              {os.aparelho.imeiOuSerie && (
+                <div>
+                  <b>IMEI/SN:</b> {os.aparelho.imeiOuSerie}
+                </div>
+              )}
+
+              <div className="border-t border-dashed border-slate-400 pt-1 flex items-start justify-between gap-2">
+                <div className="space-y-0.5 flex-1">
+                  <div>
+                    <b>SENHA/PIN:</b> {os.aparelho.senhaDesbloqueio || 'Sem PIN'}
+                  </div>
+                  <div>
+                    <b>DEFEITO:</b> {os.defeitoRelatado.slice(0, 68)}
+                  </div>
+                  {os.aparelho.acessoriosEntregues.length > 0 && (
+                    <div>
+                      <b>ACESS.:</b> {os.aparelho.acessoriosEntregues.join(', ')}
+                    </div>
+                  )}
+                </div>
+                {os.aparelho.padraoDesbloqueio && os.aparelho.padraoDesbloqueio.length > 0 && (
+                  <div className="border border-slate-300 rounded p-0.5 shrink-0">
+                    <PadraoDesbloqueioGrid
+                      valor={os.aparelho.padraoDesbloqueio}
+                      readOnly
+                      tamanho={52}
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         ) : (
           <div className="flex flex-col items-center gap-3">

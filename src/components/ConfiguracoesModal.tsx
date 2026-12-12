@@ -20,7 +20,9 @@ import {
   Users,
 } from 'lucide-react';
 import {
+  CATALOGO_PERMISSOES_ASSISTENCIA,
   CargoEquipe,
+  ChavePermissaoConfiguravelLoja,
   ConfigAssistencia,
   MembroEquipe,
   PERMISSOES_ATENDENTE_PADRAO,
@@ -28,6 +30,7 @@ import {
   PERMISSOES_LOJA_FUNCIONARIO_PADRAO,
   PERMISSOES_TECNICO_PADRAO,
   PermissoesMembro,
+  normalizarPermissoesMembro,
 } from '../types';
 import {
   avaliarForcaSenha,
@@ -45,6 +48,7 @@ import {
   listarSegurancaServidor,
   revogarLockoutServidor,
   revogarSenhaLojaServidor,
+  salvarPermissoesOperadorServidor,
 } from '../lib/authClient';
 import { obterDataLocalISO } from '../lib/dateUtils';
 import { comprimirImagemLocal, PERFIL_LOGO_LOJA } from '../lib/imageCompressor';
@@ -123,6 +127,31 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
   const [erroCredNuvem, setErroCredNuvem] = useState('');
   const [sucessoCredNuvem, setSucessoCredNuvem] = useState('');
 
+  // Seletor granular de permissões (Conta da Loja / Funcionário e Membros da Equipe)
+  const [operadorPermissaoAlvoId, setOperadorPermissaoAlvoId] = useState<string>('membro_loja');
+  const [mapaPermissoesEditadas, setMapaPermissoesEditadas] = useState<
+    Record<string, PermissoesMembro>
+  >(() => {
+    const inicial: Record<string, PermissoesMembro> = {
+      membro_loja: { ...PERMISSOES_LOJA_FUNCIONARIO_PADRAO },
+    };
+    for (const m of equipe) {
+      if (m.id !== 'membro_dono') {
+        const base =
+          m.cargo === 'Loja / Funcionário'
+            ? PERMISSOES_LOJA_FUNCIONARIO_PADRAO
+            : m.cargo === 'Atendente / Caixa'
+              ? PERMISSOES_ATENDENTE_PADRAO
+              : PERMISSOES_TECNICO_PADRAO;
+        inicial[m.id] = normalizarPermissoesMembro(m.permissoes, base, true);
+      }
+    }
+    return inicial;
+  });
+  const [salvandoPermissoes, setSalvandoPermissoes] = useState(false);
+  const [msgPermissoes, setMsgPermissoes] = useState('');
+  const [erroPermissoes, setErroPermissoes] = useState('');
+
   // Estado Aba Segurança & Sessões
   const [carregandoSeguranca, setCarregandoSeguranca] = useState(false);
   const [sessoesAtivas, setSessoesAtivas] = useState<SessaoAtivaServidor[]>([]);
@@ -169,6 +198,31 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
     setAdminCredConfirmarSenha('');
     setMsgSeguranca('');
     setErroSeguranca('');
+    setMsgPermissoes('');
+    setErroPermissoes('');
+
+    setMapaPermissoesEditadas((prev) => {
+      const novo: Record<string, PermissoesMembro> = {
+        ...prev,
+        membro_loja: normalizarPermissoesMembro(
+          equipe.find((m) => m.id === 'membro_loja')?.permissoes || prev.membro_loja,
+          PERMISSOES_LOJA_FUNCIONARIO_PADRAO,
+          true
+        ),
+      };
+      for (const m of equipe) {
+        if (m.id !== 'membro_dono') {
+          const base =
+            m.cargo === 'Loja / Funcionário'
+              ? PERMISSOES_LOJA_FUNCIONARIO_PADRAO
+              : m.cargo === 'Atendente / Caixa'
+                ? PERMISSOES_ATENDENTE_PADRAO
+                : PERMISSOES_TECNICO_PADRAO;
+          novo[m.id] = normalizarPermissoesMembro(m.permissoes, base, true);
+        }
+      }
+      return novo;
+    });
 
     if (sessaoNuvem?.lojaId) {
       let ativo = true;
@@ -178,13 +232,37 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
           if (res.adminUsuario) setAdminCredUsuario(res.adminUsuario);
           if (res.lojaUsuario) setLojaCredUsuario(res.lojaUsuario);
           setLojaSenhaRevogadaStatus(Boolean(res.lojaSenhaRevogada));
+          if (res.lojaPermissoes || res.permissoesEquipe) {
+            setMapaPermissoesEditadas((prev) => {
+              const atualizado = { ...prev };
+              if (res.lojaPermissoes) {
+                atualizado.membro_loja = normalizarPermissoesMembro(
+                  res.lojaPermissoes,
+                  PERMISSOES_LOJA_FUNCIONARIO_PADRAO,
+                  true
+                );
+              }
+              if (res.permissoesEquipe && typeof res.permissoesEquipe === 'object') {
+                for (const [opId, perms] of Object.entries(res.permissoesEquipe)) {
+                  if (opId !== 'membro_dono' && perms) {
+                    atualizado[opId] = normalizarPermissoesMembro(
+                      perms,
+                      atualizado[opId] || PERMISSOES_LOJA_FUNCIONARIO_PADRAO,
+                      true
+                    );
+                  }
+                }
+              }
+              return atualizado;
+            });
+          }
         })
         .catch(() => {});
       return () => {
         ativo = false;
       };
     }
-  }, [visivel, config, sessaoNuvem?.lojaId]);
+  }, [visivel, config, equipe, sessaoNuvem?.lojaId]);
 
   React.useEffect(() => {
     if (!visivel || aba !== 'seguranca' || !sessaoNuvem?.lojaId) return;
@@ -745,6 +823,11 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
                         }
                         setSalvandoCredNuvem(true);
                         try {
+                          const permissoesAtuaisLoja = normalizarPermissoesMembro(
+                            mapaPermissoesEditadas.membro_loja,
+                            PERMISSOES_LOJA_FUNCIONARIO_PADRAO,
+                            true
+                          );
                           const res = await cadastrarOuAtualizarCredencialServidor({
                             usuario: lojaCredUsuario,
                             senha: lojaCredSenha,
@@ -753,6 +836,7 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
                             operadorId: 'membro_loja',
                             lojaId: sessaoNuvem.lojaId,
                             ativo: true,
+                            permissoes: permissoesAtuaisLoja,
                           });
                           if (!res.ok) {
                             setErroCredNuvem(res.error || 'Erro ao salvar login da Loja.');
@@ -767,7 +851,7 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
                             usuario: userLimpo,
                             ativo: true,
                             comissaoPercentual: 0,
-                            permissoes: { ...PERMISSOES_LOJA_FUNCIONARIO_PADRAO },
+                            permissoes: permissoesAtuaisLoja,
                             dataCadastro: obterDataLocalISO(),
                           };
                           onSalvarEquipe(
@@ -915,6 +999,346 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
               </div>
             )}
 
+            {/* SELETOR GRANULAR DE PERMISSÕES & FUNÇÕES LIBERADAS (CONTA DA LOJA E EQUIPE) */}
+            {(() => {
+              const alvosPermissao: Array<{
+                id: string;
+                nome: string;
+                usuario: string;
+                cargo: CargoEquipe;
+              }> = [
+                {
+                  id: 'membro_loja',
+                  nome: 'Conta da Loja / Funcionário',
+                  usuario:
+                    lojaCredUsuario ||
+                    equipe.find((m) => m.id === 'membro_loja')?.usuario ||
+                    'loja',
+                  cargo: 'Loja / Funcionário',
+                },
+                ...equipe
+                  .filter((m) => m.id !== 'membro_dono' && m.id !== 'membro_loja')
+                  .map((m) => ({
+                    id: m.id,
+                    nome: m.nome,
+                    usuario: m.usuario,
+                    cargo: m.cargo,
+                  })),
+              ];
+
+              const alvoAtual =
+                alvosPermissao.find((a) => a.id === operadorPermissaoAlvoId) || alvosPermissao[0];
+              const baseCargoAlvo =
+                alvoAtual.cargo === 'Loja / Funcionário'
+                  ? PERMISSOES_LOJA_FUNCIONARIO_PADRAO
+                  : alvoAtual.cargo === 'Atendente / Caixa'
+                    ? PERMISSOES_ATENDENTE_PADRAO
+                    : PERMISSOES_TECNICO_PADRAO;
+
+              const permissoesAtuais = normalizarPermissoesMembro(
+                mapaPermissoesEditadas[alvoAtual.id],
+                baseCargoAlvo,
+                true
+              );
+
+              const totalConfiguravel = CATALOGO_PERMISSOES_ASSISTENCIA.reduce(
+                (acc, c) => acc + c.itens.length,
+                0
+              );
+              const totalAtivas = CATALOGO_PERMISSOES_ASSISTENCIA.reduce(
+                (acc, c) => acc + c.itens.filter((it) => Boolean(permissoesAtuais[it.key])).length,
+                0
+              );
+
+              const alternarPermissaoAlvo = (chave: ChavePermissaoConfiguravelLoja) => {
+                setMsgPermissoes('');
+                setErroPermissoes('');
+                setMapaPermissoesEditadas((prev) => {
+                  const base = normalizarPermissoesMembro(prev[alvoAtual.id], baseCargoAlvo, true);
+                  return {
+                    ...prev,
+                    [alvoAtual.id]: {
+                      ...base,
+                      [chave]: !base[chave],
+                      configuracoes: false,
+                    },
+                  };
+                });
+              };
+
+              const aplicarPresetAlvo = (preset: PermissoesMembro) => {
+                setMsgPermissoes('');
+                setErroPermissoes('');
+                setMapaPermissoesEditadas((prev) => ({
+                  ...prev,
+                  [alvoAtual.id]: { ...preset, configuracoes: false },
+                }));
+              };
+
+              const marcarTodasAlvo = (status: boolean) => {
+                setMsgPermissoes('');
+                setErroPermissoes('');
+                const novo: PermissoesMembro = {
+                  abrir_os: status,
+                  editar_os: status,
+                  finalizar_os: status,
+                  gerenciar_orcamentos: status,
+                  gerenciar_garantias: status,
+                  vender_balcao: status,
+                  gestao_caixa: status,
+                  dar_desconto: status,
+                  alterar_preco: status,
+                  estornar_venda: status,
+                  reimprimir_comprovante: status,
+                  gerenciar_estoque: status,
+                  repor_estoque: status,
+                  excluir_estoque: status,
+                  imprimir_etiquetas: status,
+                  gerenciar_clientes: status,
+                  ver_custo_lucro: status,
+                  gerenciar_despesas: status,
+                  ver_relatorios: status,
+                  configuracoes: false,
+                };
+                setMapaPermissoesEditadas((prev) => ({ ...prev, [alvoAtual.id]: novo }));
+              };
+
+              const salvarPermissoesAlvo = async () => {
+                setSalvandoPermissoes(true);
+                setMsgPermissoes('');
+                setErroPermissoes('');
+                try {
+                  if (sessaoNuvem) {
+                    const resCloud = await salvarPermissoesOperadorServidor({
+                      operadorId: alvoAtual.id,
+                      usuario: alvoAtual.usuario,
+                      cargo: alvoAtual.cargo,
+                      permissoes: permissoesAtuais,
+                      lojaId: sessaoNuvem.lojaId,
+                    });
+                    if (!resCloud.ok) {
+                      setErroPermissoes(
+                        resCloud.error || 'Não foi possível salvar as permissões na nuvem.'
+                      );
+                      return;
+                    }
+                  }
+
+                  const existeNaEquipe = equipe.some((m) => m.id === alvoAtual.id);
+                  const novaEquipe = existeNaEquipe
+                    ? equipe.map((m) =>
+                        m.id === alvoAtual.id
+                          ? { ...m, permissoes: { ...permissoesAtuais, configuracoes: false } }
+                          : m
+                      )
+                    : [
+                        ...equipe,
+                        {
+                          id: 'membro_loja',
+                          nome: 'Loja / Funcionário',
+                          cargo: 'Loja / Funcionário' as CargoEquipe,
+                          usuario: alvoAtual.usuario || 'loja',
+                          ativo: true,
+                          comissaoPercentual: 0,
+                          permissoes: { ...permissoesAtuais, configuracoes: false },
+                          dataCadastro: obterDataLocalISO(),
+                        },
+                      ];
+                  onSalvarEquipe(novaEquipe);
+                  setMsgPermissoes(
+                    `✅ Permissões de "${alvoAtual.nome} (@${alvoAtual.usuario})" salvas com sucesso (${totalAtivas}/${totalConfiguravel} funções liberadas)!`
+                  );
+                } finally {
+                  setSalvandoPermissoes(false);
+                }
+              };
+
+              return (
+                <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3.5 shadow-2xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-100 pb-3">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-xl bg-sky-100 text-sky-700 flex items-center justify-center shrink-0">
+                        <ShieldCheck size={18} />
+                      </div>
+                      <div>
+                        <h3 className="text-sm font-black text-slate-900">
+                          Permissões &amp; Funções Liberadas da Conta da Loja / Equipe
+                        </h3>
+                        <p className="text-xs text-slate-500">
+                          Escolha exatamente o que a conta da Loja ou cada funcionário pode acessar
+                          no sistema
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="px-2.5 py-1 rounded-full bg-sky-100 border border-sky-200 text-sky-800 text-xs font-extrabold">
+                        {totalAtivas}/{totalConfiguravel} ativas
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => aplicarPresetAlvo(PERMISSOES_LOJA_FUNCIONARIO_PADRAO)}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold cursor-pointer hover:bg-emerald-100"
+                      >
+                        Padrão Loja
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          aplicarPresetAlvo({
+                            ...PERMISSOES_LOJA_FUNCIONARIO_PADRAO,
+                            dar_desconto: true,
+                            gerenciar_estoque: true,
+                            repor_estoque: true,
+                          })
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-sky-50 border border-sky-200 text-sky-800 text-xs font-bold cursor-pointer hover:bg-sky-100"
+                      >
+                        Loja + Estoque
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => marcarTodasAlvo(true)}
+                        className="px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-300 text-slate-700 text-xs font-bold cursor-pointer hover:bg-slate-100"
+                      >
+                        Marcar todas
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => marcarTodasAlvo(false)}
+                        className="px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-300 text-slate-600 text-xs font-bold cursor-pointer hover:bg-slate-100"
+                      >
+                        Limpar
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Abas de escolha de qual conta está configurando */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-extrabold uppercase text-slate-500 mr-1">
+                      Configurando acesso de:
+                    </span>
+                    {alvosPermissao.map((alvo) => {
+                      const selecionado = alvo.id === alvoAtual.id;
+                      return (
+                        <button
+                          key={alvo.id}
+                          type="button"
+                          onClick={() => {
+                            setOperadorPermissaoAlvoId(alvo.id);
+                            setMsgPermissoes('');
+                            setErroPermissoes('');
+                          }}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                            selecionado
+                              ? 'bg-slate-900 text-white shadow-2xs'
+                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                          }`}
+                        >
+                          <Store size={13} />
+                          <span>
+                            {alvo.nome} (@{alvo.usuario})
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {msgPermissoes && (
+                    <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-extrabold">
+                      {msgPermissoes}
+                    </div>
+                  )}
+                  {erroPermissoes && (
+                    <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-300 text-rose-800 text-xs font-extrabold">
+                      ⚠️ {erroPermissoes}
+                    </div>
+                  )}
+
+                  {/* 4 Colunas/Cards Categorizados igual ao App de Estoque */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                    {CATALOGO_PERMISSOES_ASSISTENCIA.map((cat) => {
+                      const qtdCat = cat.itens.filter((it) =>
+                        Boolean(permissoesAtuais[it.key])
+                      ).length;
+
+                      return (
+                        <div
+                          key={cat.id}
+                          className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 flex flex-col gap-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-1.5 pb-1.5 border-b border-slate-200">
+                            <span className="text-xs font-extrabold text-slate-900">
+                              {cat.titulo}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 text-[10px] font-black shrink-0">
+                              {qtdCat}/{cat.itens.length}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-col gap-1.5">
+                            {cat.itens.map((item) => {
+                              const marcado = Boolean(permissoesAtuais[item.key]);
+                              return (
+                                <div
+                                  key={item.key}
+                                  onClick={() => alternarPermissaoAlvo(item.key)}
+                                  className={`flex items-start gap-2 p-2 rounded-lg border cursor-pointer transition-colors ${
+                                    marcado
+                                      ? 'bg-sky-50/90 border-sky-300'
+                                      : 'bg-white border-slate-200 hover:border-slate-300'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={marcado}
+                                    onChange={() => {}}
+                                    className="mt-0.5 w-3.5 h-3.5 accent-sky-600 cursor-pointer shrink-0"
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1 flex-wrap">
+                                      <span className="text-xs font-bold text-slate-900 leading-tight">
+                                        {item.titulo}
+                                      </span>
+                                      {item.sensivel && (
+                                        <span className="px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-900 text-[9px] font-extrabold">
+                                          Sensível
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[11px] text-slate-500 leading-snug mt-0.5">
+                                      {item.descricao}
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                    <span className="text-[11px] text-slate-500">
+                      🔒 A aba <b>Configurações &amp; Senhas do Admin</b> permanece sempre exclusiva
+                      do Administrador.
+                    </span>
+                    <button
+                      type="button"
+                      disabled={salvandoPermissoes}
+                      onClick={() => void salvarPermissoesAlvo()}
+                      className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                    >
+                      {salvandoPermissoes
+                        ? 'Salvando permissões...'
+                        : `💾 Salvar Permissões de ${alvoAtual.nome}`}
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
             <form
               onSubmit={handleAdicionarMembro}
               className="bg-white border border-slate-200 rounded-xl p-4 space-y-3"
@@ -986,7 +1410,20 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
                       {m.senhaHash ? '🔒 Protegido com senha' : '🔓 Sem senha'}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {m.id !== 'membro_dono' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOperadorPermissaoAlvoId(m.id);
+                          setMsgPermissoes('');
+                          setErroPermissoes('');
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold cursor-pointer"
+                      >
+                        🛡️ Permissões
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {

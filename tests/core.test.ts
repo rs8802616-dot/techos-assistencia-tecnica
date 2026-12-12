@@ -13,6 +13,7 @@ import {
   aplicarDeltaEstoqueOs,
   aplicarEntradaLoteEstoque,
   converterOrcamentoEmOs,
+  criarConfigPadrao,
   criarItensCatalogoExpandidoV2,
   criarItensCatalogoExpandidoV3,
   criarOsRetornoGarantia,
@@ -43,14 +44,24 @@ import {
   criarHashSenhaPbkdf2,
   isRegistroDoProgramador,
   obterDatabaseId,
+  resolverPermissoesSalvasBootstrap,
   resolverRolePorCargo,
+  sanitizarPermissoesOperadorServidor,
   validarPoliticaSenhaServidor,
   verificarHashSenhaPbkdf2,
 } from '../api/auth.js';
 import {
+  CATALOGO_PERMISSOES_ASSISTENCIA,
   PERMISSOES_DONO_PADRAO,
   PERMISSOES_LOJA_FUNCIONARIO_PADRAO,
+  normalizarPermissoesMembro,
 } from '../src/types.ts';
+import { calcularPrecoSeguroReparo } from '../src/components/CalculadoraPrecoReparoModal.tsx';
+import {
+  calcularDiasRetencaoOs,
+  classificarFaixaAbandono,
+  montarMensagemAntiAbandonoWhatsApp,
+} from '../src/components/CentralAntiAbandonoModal.tsx';
 import { montarMembroDaSessao } from '../src/lib/authClient.ts';
 import {
   calcularTamanhoImagemKB,
@@ -1221,4 +1232,114 @@ test('Separacao de Servicos vs Acessorios/Pecas: servicos exibidos apenas na OS 
   assert.ok(osModalCode.includes('Novo Serviço'));
   // Modal de cadastro diferencia estoque fisico de servico
   assert.ok(cadastroModalCode.includes('modoCatalogo'));
+});
+
+test('Permissoes granulares da Conta da Loja: Admin escolhe funcoes na nuvem sem liberar configuracoes', () => {
+  const totalItens = CATALOGO_PERMISSOES_ASSISTENCIA.reduce((a, c) => a + c.itens.length, 0);
+  assert.equal(totalItens, 19);
+
+  // Servidor sanitiza e bloqueia escalacao de `configuracoes` para role loja
+  const sanitizadas = sanitizarPermissoesOperadorServidor(
+    {
+      ...PERMISSOES_LOJA_FUNCIONARIO_PADRAO,
+      dar_desconto: true,
+      gerenciar_estoque: true,
+      repor_estoque: true,
+      configuracoes: true, // tentativa bloqueada para nao-admin
+    },
+    'loja'
+  );
+  assert.ok(sanitizadas);
+  assert.equal(sanitizadas.dar_desconto, true);
+  assert.equal(sanitizadas.gerenciar_estoque, true);
+  assert.equal(sanitizadas.repor_estoque, true);
+  assert.equal(sanitizadas.configuracoes, false);
+
+  const resolvidasBoot = resolverPermissoesSalvasBootstrap(
+    { lojaPermissoes: sanitizadas },
+    null,
+    'membro_loja',
+    'loja'
+  );
+  assert.equal(resolvidasBoot?.gerenciar_estoque, true);
+  assert.equal(resolvidasBoot?.configuracoes, false);
+
+  // montarMembroDaSessao aplica as permissoes assinadas pelo servidor
+  const membroLojaCustom = montarMembroDaSessao(
+    {
+      uid: 'uid_loja',
+      role: 'loja',
+      lojaId: 'loja-matriz',
+      lojaNome: 'Assistencia',
+      nome: 'Loja / Funcionário',
+      usuario: 'loja',
+      operadorId: 'membro_loja',
+      permissoes: resolvidasBoot,
+    },
+    []
+  );
+  assert.equal(membroLojaCustom.permissoes.dar_desconto, true);
+  assert.equal(membroLojaCustom.permissoes.gerenciar_estoque, true);
+  assert.equal(membroLojaCustom.permissoes.configuracoes, false);
+
+  const normalizadas = normalizarPermissoesMembro({ vender_balcao: false }, undefined, true);
+  assert.equal(normalizadas.vender_balcao, false);
+  assert.equal(normalizadas.abrir_os, true);
+  assert.equal(normalizadas.configuracoes, false);
+});
+
+test('Diferenciais: Calculadora de Risco, Central Anti-Abandono (Art. 1.275), Etiqueta Bancada e Manual Completo', () => {
+  // 1. Calculadora de precificacao segura com reserva de risco
+  const calc = calcularPrecoSeguroReparo({
+    custoPeca: 200,
+    freteInsumos: 20,
+    riscoBancadaPct: 25, // OLED curvo
+    taxaMaquininhaImpostoPct: 5,
+    comissaoTecnicoPct: 15,
+    margemLiquidaDesejadaPct: 30,
+  });
+  assert.equal(calc.custoDiretoTotal, 220);
+  assert.equal(calc.reservaRiscoReais, 55);
+  assert.ok(calc.precoRecomendado > calc.precoMinimoEmpate);
+  assert.ok(calc.lucroLiquidoLoja > 0);
+
+  // 2. Central Anti-Abandono e mensagem legal 90+ dias
+  const seed = criarSeedDemonstracao();
+  const osAbandonada = {
+    ...seed.ordens[0],
+    status: 'pronto' as const,
+    dataAbertura: '2026-01-01',
+    dataConclusao: '2026-01-05',
+    valorRestante: 320,
+  };
+  const dias = calcularDiasRetencaoOs(osAbandonada, '2026-04-20');
+  assert.equal(dias, 105);
+  assert.equal(classificarFaixaAbandono(10), 'recente');
+  assert.equal(classificarFaixaAbandono(20), 'lembrete_15');
+  assert.equal(classificarFaixaAbandono(45), 'guarda_30');
+  assert.equal(classificarFaixaAbandono(105), 'juridico_90');
+
+  const msgLegal = montarMensagemAntiAbandonoWhatsApp(
+    osAbandonada,
+    criarConfigPadrao(),
+    dias,
+    225,
+    true
+  );
+  assert.ok(msgLegal.includes('1.275'));
+  assert.ok(msgLegal.includes('15 (quinze) dias'));
+
+  // 3. Etiqueta de bancada e Manual Interativo com busca
+  const raiz = path.resolve(import.meta.dirname, '..');
+  const imprimirCode = fs.readFileSync(
+    path.join(raiz, 'src', 'components', 'ImprimirOsModal.tsx'),
+    'utf8'
+  );
+  const manualCode = fs.readFileSync(
+    path.join(raiz, 'src', 'components', 'ManualUsuarioModal.tsx'),
+    'utf8'
+  );
+  assert.ok(imprimirCode.includes('etiqueta_bancada'));
+  assert.ok(manualCode.includes('Manual Interativo'));
+  assert.ok(manualCode.includes('termoBusca'));
 });

@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Bell,
   BookOpen,
+  Calculator,
   CalendarClock,
   Camera,
   ClipboardList,
@@ -17,6 +18,7 @@ import {
   PieChart,
   Plus,
   Receipt,
+  Scale,
   Search,
   Settings,
   ShieldCheck,
@@ -42,11 +44,16 @@ import {
   MovimentacaoCaixa,
   OrcamentoRapido,
   OrdemServico,
+  PERMISSOES_ATENDENTE_PADRAO,
+  PERMISSOES_DONO_PADRAO,
+  PERMISSOES_LOJA_FUNCIONARIO_PADRAO,
+  PERMISSOES_TECNICO_PADRAO,
   SessaoCaixaTurno,
   StatusOrdemServico,
   TipoItemEstoque,
   Venda,
   VendaItem,
+  normalizarPermissoesMembro,
 } from './types';
 import {
   aplicarDeltaEstoqueOs,
@@ -131,6 +138,11 @@ import { TelaLoginGate } from './components/TelaLoginGate';
 import { PainelProgramadorView } from './components/PainelProgramadorView';
 import { ManualUsuarioModal } from './components/ManualUsuarioModal';
 import { LeitorCameraModal } from './components/LeitorCameraModal';
+import {
+  CentralAntiAbandonoModal,
+  calcularDiasRetencaoOs,
+} from './components/CentralAntiAbandonoModal';
+import { CalculadoraPrecoReparoModal } from './components/CalculadoraPrecoReparoModal';
 
 type AbaPrincipal =
   | 'dashboard'
@@ -229,13 +241,48 @@ export default function App() {
     if (sessaoNuvem) {
       return montarMembroDaSessao(sessaoNuvem, equipe);
     }
-    return equipe.find((m) => m.id === membroAtivoId && m.ativo) || equipe[0];
+    const local = equipe.find((m) => m.id === membroAtivoId && m.ativo) || equipe[0];
+    if (!local) return local;
+    const baseLocal =
+      local.cargo === 'Dono / Administrador'
+        ? PERMISSOES_DONO_PADRAO
+        : local.cargo === 'Loja / Funcionário'
+          ? PERMISSOES_LOJA_FUNCIONARIO_PADRAO
+          : local.cargo === 'Atendente / Caixa'
+            ? PERMISSOES_ATENDENTE_PADRAO
+            : PERMISSOES_TECNICO_PADRAO;
+    return {
+      ...local,
+      permissoes: normalizarPermissoesMembro(
+        local.permissoes,
+        baseLocal,
+        local.cargo !== 'Dono / Administrador'
+      ),
+    };
   }, [sessaoNuvem, equipe, membroAtivoId]);
 
-  const podeVerFinanceiro = Boolean(membroAtivo?.permissoes?.ver_relatorios);
+  const podeAbrirOs = Boolean(membroAtivo?.permissoes?.abrir_os);
+  const podeGerenciarOrcamentos = Boolean(membroAtivo?.permissoes?.gerenciar_orcamentos);
+  const podeGerenciarGarantias = Boolean(membroAtivo?.permissoes?.gerenciar_garantias);
+  const podeVenderBalcao = Boolean(membroAtivo?.permissoes?.vender_balcao);
+  const podeGestaoCaixa = Boolean(membroAtivo?.permissoes?.gestao_caixa);
+  const podeReimprimir = Boolean(membroAtivo?.permissoes?.reimprimir_comprovante);
   const podeGerenciarEstoque = Boolean(membroAtivo?.permissoes?.gerenciar_estoque);
+  const podeReporEstoque = Boolean(
+    membroAtivo?.permissoes?.repor_estoque || membroAtivo?.permissoes?.gerenciar_estoque
+  );
+  const podeExcluirEstoque = Boolean(membroAtivo?.permissoes?.excluir_estoque);
+  const podeImprimirEtiquetas = Boolean(membroAtivo?.permissoes?.imprimir_etiquetas);
+  const podeGerenciarClientes = Boolean(membroAtivo?.permissoes?.gerenciar_clientes);
+  const podeVerCustoLucro = Boolean(
+    membroAtivo?.permissoes?.ver_custo_lucro || membroAtivo?.permissoes?.ver_relatorios
+  );
+  const podeGerenciarDespesas = Boolean(
+    membroAtivo?.permissoes?.gerenciar_despesas || membroAtivo?.permissoes?.ver_relatorios
+  );
+  const podeVerFinanceiro = Boolean(membroAtivo?.permissoes?.ver_relatorios);
   const podeConfigurar = Boolean(membroAtivo?.permissoes?.configuracoes);
-  const ehAdminAtivo = podeConfigurar && podeVerFinanceiro;
+  const ehAdminAtivo = podeConfigurar;
   const sessaoLiberada = servidorAuthConfigurado
     ? Boolean(sessaoNuvem)
     : sessaoLocalAutorizada;
@@ -327,6 +374,8 @@ export default function App() {
   const [modalEtiquetasVisivel, setModalEtiquetasVisivel] = useState(false);
   const [modalNotificacoesVisivel, setModalNotificacoesVisivel] = useState(false);
   const [modalAgendaVisivel, setModalAgendaVisivel] = useState(false);
+  const [modalAntiAbandonoVisivel, setModalAntiAbandonoVisivel] = useState(false);
+  const [modalCalculadoraPrecoVisivel, setModalCalculadoraPrecoVisivel] = useState(false);
   const [modalConfigVisivel, setModalConfigVisivel] = useState(false);
   const [modalLoginVisivel, setModalLoginVisivel] = useState(false);
   const [modalManualVisivel, setModalManualVisivel] = useState(false);
@@ -379,6 +428,12 @@ export default function App() {
           sincronizarColecaoNuvem(lojaAlvo, 'equipe', equipe, { permitirRemocao: true }),
           sincronizarColecaoNuvem(lojaAlvo, 'despesas', despesas, {
             permitirRemocao: true,
+          })
+        );
+      } else if (podeGerenciarDespesas) {
+        tarefas.push(
+          sincronizarColecaoNuvem(lojaAlvo, 'despesas', despesas, {
+            permitirRemocao: false,
           })
         );
       }
@@ -590,6 +645,14 @@ export default function App() {
           res.motivoEncerramento || 'Sua sessão foi encerrada por segurança.',
           false
         );
+        return;
+      }
+      if (res.autenticado && res.sessao) {
+        const atualStr = JSON.stringify(sessaoNuvem.permissoes || null);
+        const novaStr = JSON.stringify(res.sessao.permissoes || null);
+        if (atualStr !== novaStr) {
+          setSessaoNuvem(res.sessao);
+        }
       }
     };
 
@@ -701,6 +764,12 @@ export default function App() {
   );
   const agendaPendenciasCount = useMemo(
     () => ordens.filter((o) => isOsAtrasada(o, hoje) || o.status === 'aguardando_peca').length,
+    [ordens, hoje]
+  );
+  const aparelhosRetidos15dCount = useMemo(
+    () =>
+      ordens.filter((o) => o.status !== 'entregue' && calcularDiasRetencaoOs(o, hoje) >= 15)
+        .length,
     [ordens, hoje]
   );
   const totalNotificacoes = useMemo(() => {
@@ -912,12 +981,20 @@ export default function App() {
   };
 
   const handleExcluirItemEstoque = (id: string) => {
-    if (!podeGerenciarEstoque) {
-      mostrarToast('Apenas o Administrador pode excluir itens do estoque.');
+    if (!podeExcluirEstoque) {
+      mostrarToast('Sem permissão para excluir itens do catálogo.');
       return;
     }
     if (!window.confirm('Deseja excluir este item do estoque?')) return;
-    setEstoque((prev) => prev.filter((e) => e.id !== id));
+    if (ehAdminAtivo) {
+      setEstoque((prev) => prev.filter((e) => e.id !== id));
+    } else {
+      setEstoque((prev) =>
+        prev.map((e) =>
+          e.id === id ? { ...e, ativo: false, atualizadoEm: obterDataLocalISO() } : e
+        )
+      );
+    }
     setModalCadastroItem(false);
     setItemEstoqueEdicao(null);
     mostrarToast('Item removido do estoque.');
@@ -1820,24 +1897,26 @@ export default function App() {
                 )}
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setAbaPrincipal('orcamentos');
-                  setMenuAtivo(false);
-                }}
-                className={`nav-btn ${abaPrincipal === 'orcamentos' ? 'ativo' : ''}`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <ClipboardList size={16} className="shrink-0 opacity-85" />
-                  <span>Orçamentos Rápidos</span>
-                </span>
-                {orcamentosAbertosCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-amber-500/25 text-amber-200 text-[10px] font-extrabold">
-                    {orcamentosAbertosCount}
+              {podeGerenciarOrcamentos && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAbaPrincipal('orcamentos');
+                    setMenuAtivo(false);
+                  }}
+                  className={`nav-btn ${abaPrincipal === 'orcamentos' ? 'ativo' : ''}`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <ClipboardList size={16} className="shrink-0 opacity-85" />
+                    <span>Orçamentos Rápidos</span>
                   </span>
-                )}
-              </button>
+                  {orcamentosAbertosCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-amber-500/25 text-amber-200 text-[10px] font-extrabold">
+                      {orcamentosAbertosCount}
+                    </span>
+                  )}
+                </button>
+              )}
 
               <button
                 type="button"
@@ -1858,52 +1937,80 @@ export default function App() {
                 )}
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setAbaPrincipal('pdv');
-                  setMenuAtivo(false);
-                }}
-                className={`nav-btn ${abaPrincipal === 'pdv' ? 'ativo' : ''}`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <ShoppingCart size={16} className="shrink-0 opacity-85" />
-                  <span>PDV Balcão</span>
-                </span>
-                {totalItensCarrinho > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/25 text-emerald-300 text-[10px] font-extrabold">
-                    {totalItensCarrinho}
+              {podeGerenciarClientes && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuAtivo(false);
+                    setModalAntiAbandonoVisivel(true);
+                  }}
+                  className="nav-btn"
+                  title="Aparelhos não retirados há 15, 30 e 90+ dias com notificação legal"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Scale size={16} className="shrink-0 opacity-85" />
+                    <span>Anti-Abandono</span>
                   </span>
-                )}
-              </button>
+                  {aparelhosRetidos15dCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-rose-500/30 text-rose-200 text-[10px] font-extrabold">
+                      {aparelhosRetidos15dCount}
+                    </span>
+                  )}
+                </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  setAbaPrincipal('garantias');
-                  setMenuAtivo(false);
-                }}
-                className={`nav-btn ${abaPrincipal === 'garantias' ? 'ativo' : ''}`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <ShieldCheck size={16} className="shrink-0 opacity-85" />
-                  <span>Garantias</span>
-                </span>
-              </button>
+              {podeVenderBalcao && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAbaPrincipal('pdv');
+                    setMenuAtivo(false);
+                  }}
+                  className={`nav-btn ${abaPrincipal === 'pdv' ? 'ativo' : ''}`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <ShoppingCart size={16} className="shrink-0 opacity-85" />
+                    <span>PDV Balcão</span>
+                  </span>
+                  {totalItensCarrinho > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/25 text-emerald-300 text-[10px] font-extrabold">
+                      {totalItensCarrinho}
+                    </span>
+                  )}
+                </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  setAbaPrincipal('clientes');
-                  setMenuAtivo(false);
-                }}
-                className={`nav-btn ${abaPrincipal === 'clientes' ? 'ativo' : ''}`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Users size={16} className="shrink-0 opacity-85" />
-                  <span>Clientes</span>
-                </span>
-              </button>
+              {podeGerenciarGarantias && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAbaPrincipal('garantias');
+                    setMenuAtivo(false);
+                  }}
+                  className={`nav-btn ${abaPrincipal === 'garantias' ? 'ativo' : ''}`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <ShieldCheck size={16} className="shrink-0 opacity-85" />
+                    <span>Garantias</span>
+                  </span>
+                </button>
+              )}
+
+              {podeGerenciarClientes && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAbaPrincipal('clientes');
+                    setMenuAtivo(false);
+                  }}
+                  className={`nav-btn ${abaPrincipal === 'clientes' ? 'ativo' : ''}`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Users size={16} className="shrink-0 opacity-85" />
+                    <span>Clientes</span>
+                  </span>
+                </button>
+              )}
             </div>
 
             <div className="nav-section-label mt-2">Estoque & Financeiro</div>
@@ -1927,53 +2034,74 @@ export default function App() {
                 )}
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuAtivo(false);
-                  setModalCaixaVisivel(true);
-                }}
-                className="nav-btn"
-              >
-                <span className="flex items-center gap-2.5">
-                  <DollarSign size={16} className="shrink-0 opacity-85" />
-                  <span>Caixa / Turno</span>
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1 text-[10px] font-bold ${
-                    sessaoCaixaAtiva ? 'text-emerald-300' : 'text-rose-300'
-                  }`}
+              {podeGestaoCaixa && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuAtivo(false);
+                    setModalCaixaVisivel(true);
+                  }}
+                  className="nav-btn"
                 >
+                  <span className="flex items-center gap-2.5">
+                    <DollarSign size={16} className="shrink-0 opacity-85" />
+                    <span>Caixa / Turno</span>
+                  </span>
                   <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      sessaoCaixaAtiva ? 'bg-emerald-400' : 'bg-rose-400'
+                    className={`inline-flex items-center gap-1 text-[10px] font-bold ${
+                      sessaoCaixaAtiva ? 'text-emerald-300' : 'text-rose-300'
                     }`}
-                  />
-                  <span>{sessaoCaixaAtiva ? 'Aberto' : 'Fechado'}</span>
-                </span>
-              </button>
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        sessaoCaixaAtiva ? 'bg-emerald-400' : 'bg-rose-400'
+                      }`}
+                    />
+                    <span>{sessaoCaixaAtiva ? 'Aberto' : 'Fechado'}</span>
+                  </span>
+                </button>
+              )}
+
+              {podeVerCustoLucro && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuAtivo(false);
+                    setModalCalculadoraPrecoVisivel(true);
+                  }}
+                  className="nav-btn"
+                  title="Calcular preço seguro somando peça, frete, maquininha, comissão e risco de quebra"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Calculator size={16} className="shrink-0 opacity-85" />
+                    <span>Calc. Preço &amp; Risco</span>
+                  </span>
+                </button>
+              )}
+
+              {podeGerenciarDespesas && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuAtivo(false);
+                    setModalDespesasVisivel(true);
+                  }}
+                  className="nav-btn"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Receipt size={16} className="shrink-0 opacity-85" />
+                    <span>Despesas</span>
+                  </span>
+                  {despesasPendentesCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-rose-500/25 text-rose-300 text-[10px] font-extrabold">
+                      {despesasPendentesCount}
+                    </span>
+                  )}
+                </button>
+              )}
 
               {podeVerFinanceiro && (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMenuAtivo(false);
-                      setModalDespesasVisivel(true);
-                    }}
-                    className="nav-btn"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Receipt size={16} className="shrink-0 opacity-85" />
-                      <span>Despesas</span>
-                    </span>
-                    {despesasPendentesCount > 0 && (
-                      <span className="px-1.5 py-0.5 rounded-full bg-rose-500/25 text-rose-300 text-[10px] font-extrabold">
-                        {despesasPendentesCount}
-                      </span>
-                    )}
-                  </button>
-
                   <button
                     type="button"
                     onClick={() => abrirCentralRelatorios('faturamento')}
@@ -2001,19 +2129,21 @@ export default function App() {
                 </>
               )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuAtivo(false);
-                  setModalEtiquetasVisivel(true);
-                }}
-                className="nav-btn"
-              >
-                <span className="flex items-center gap-2.5">
-                  <Tag size={16} className="shrink-0 opacity-85" />
-                  <span>Etiquetas</span>
-                </span>
-              </button>
+              {podeImprimirEtiquetas && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuAtivo(false);
+                    setModalEtiquetasVisivel(true);
+                  }}
+                  className="nav-btn"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Tag size={16} className="shrink-0 opacity-85" />
+                    <span>Etiquetas</span>
+                  </span>
+                </button>
+              )}
             </div>
           </nav>
 
@@ -2162,23 +2292,25 @@ export default function App() {
                   <span className="hidden sm:inline">Programador</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => setModalCaixaVisivel(true)}
-                className={`hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[11px] font-extrabold border cursor-pointer ${
-                  sessaoCaixaAtiva
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                    : 'bg-rose-50 border-rose-200 text-rose-700'
-                }`}
-                title="Gerenciar turno de caixa"
-              >
-                <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    sessaoCaixaAtiva ? 'bg-emerald-500' : 'bg-rose-500'
+              {podeGestaoCaixa && (
+                <button
+                  type="button"
+                  onClick={() => setModalCaixaVisivel(true)}
+                  className={`hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[11px] font-extrabold border cursor-pointer ${
+                    sessaoCaixaAtiva
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-rose-50 border-rose-200 text-rose-700'
                   }`}
-                />
-                <span>{sessaoCaixaAtiva ? 'Caixa Aberto' : 'Caixa Fechado'}</span>
-              </button>
+                  title="Gerenciar turno de caixa"
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      sessaoCaixaAtiva ? 'bg-emerald-500' : 'bg-rose-500'
+                    }`}
+                  />
+                  <span>{sessaoCaixaAtiva ? 'Caixa Aberto' : 'Caixa Fechado'}</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -2208,7 +2340,7 @@ export default function App() {
                 </button>
               )}
 
-              {(abaPrincipal === 'os' || abaPrincipal === 'dashboard') && (
+              {(abaPrincipal === 'os' || abaPrincipal === 'dashboard') && podeAbrirOs && (
                 <button
                   type="button"
                   onClick={() => abrirModalOs(null, 'atendimento')}
@@ -2220,29 +2352,33 @@ export default function App() {
                 </button>
               )}
 
-              {abaPrincipal === 'estoque' && podeGerenciarEstoque && (
+              {abaPrincipal === 'estoque' && (podeReporEstoque || podeGerenciarEstoque) && (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => setModalReposicaoVisivel(true)}
-                    className="hidden sm:inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
-                  >
-                    <PackagePlus size={15} className="text-sky-600" />
-                    <span>Reposição</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCodigoInicialCadastro('');
-                      setItemEstoqueEdicao(null);
-                      setModoCadastroModal('estoque_fisico');
-                      setModalCadastroItem(true);
-                    }}
-                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold cursor-pointer shadow-xs"
-                  >
-                    <Plus size={15} strokeWidth={2.5} />
-                    <span className="hidden sm:inline">Novo Item</span>
-                  </button>
+                  {podeReporEstoque && (
+                    <button
+                      type="button"
+                      onClick={() => setModalReposicaoVisivel(true)}
+                      className="hidden sm:inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
+                    >
+                      <PackagePlus size={15} className="text-sky-600" />
+                      <span>Reposição</span>
+                    </button>
+                  )}
+                  {podeGerenciarEstoque && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCodigoInicialCadastro('');
+                        setItemEstoqueEdicao(null);
+                        setModoCadastroModal('estoque_fisico');
+                        setModalCadastroItem(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold cursor-pointer shadow-xs"
+                    >
+                      <Plus size={15} strokeWidth={2.5} />
+                      <span className="hidden sm:inline">Novo Item</span>
+                    </button>
+                  )}
                 </>
               )}
             </div>
@@ -2274,33 +2410,37 @@ export default function App() {
                 )}
               </button>
 
-              <button
-                type="button"
-                onClick={() => setAbaPrincipal('orcamentos')}
-                className={`topbar-tab ${abaPrincipal === 'orcamentos' ? 'ativo' : ''}`}
-              >
-                <ClipboardList size={14} />
-                <span>Orçamentos</span>
-                {orcamentosAbertosCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-black leading-none">
-                    {orcamentosAbertosCount}
-                  </span>
-                )}
-              </button>
+              {podeGerenciarOrcamentos && (
+                <button
+                  type="button"
+                  onClick={() => setAbaPrincipal('orcamentos')}
+                  className={`topbar-tab ${abaPrincipal === 'orcamentos' ? 'ativo' : ''}`}
+                >
+                  <ClipboardList size={14} />
+                  <span>Orçamentos</span>
+                  {orcamentosAbertosCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-black leading-none">
+                      {orcamentosAbertosCount}
+                    </span>
+                  )}
+                </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => setAbaPrincipal('pdv')}
-                className={`topbar-tab ${abaPrincipal === 'pdv' ? 'ativo' : ''}`}
-              >
-                <ShoppingCart size={14} />
-                <span>PDV Balcão</span>
-                {totalItensCarrinho > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-black leading-none">
-                    {totalItensCarrinho}
-                  </span>
-                )}
-              </button>
+              {podeVenderBalcao && (
+                <button
+                  type="button"
+                  onClick={() => setAbaPrincipal('pdv')}
+                  className={`topbar-tab ${abaPrincipal === 'pdv' ? 'ativo' : ''}`}
+                >
+                  <ShoppingCart size={14} />
+                  <span>PDV Balcão</span>
+                  {totalItensCarrinho > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-black leading-none">
+                      {totalItensCarrinho}
+                    </span>
+                  )}
+                </button>
+              )}
 
               <button
                 type="button"
@@ -2316,30 +2456,58 @@ export default function App() {
                 )}
               </button>
 
-              <button
-                type="button"
-                onClick={() => setAbaPrincipal('garantias')}
-                className={`topbar-tab ${abaPrincipal === 'garantias' ? 'ativo' : ''}`}
-              >
-                <ShieldCheck size={14} />
-                <span>Garantias</span>
-              </button>
+              {podeGerenciarGarantias && (
+                <button
+                  type="button"
+                  onClick={() => setAbaPrincipal('garantias')}
+                  className={`topbar-tab ${abaPrincipal === 'garantias' ? 'ativo' : ''}`}
+                >
+                  <ShieldCheck size={14} />
+                  <span>Garantias</span>
+                </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => setAbaPrincipal('clientes')}
-                className={`topbar-tab ${abaPrincipal === 'clientes' ? 'ativo' : ''}`}
-              >
-                <Users size={14} />
-                <span>Clientes</span>
-              </button>
+              {podeGerenciarClientes && (
+                <button
+                  type="button"
+                  onClick={() => setAbaPrincipal('clientes')}
+                  className={`topbar-tab ${abaPrincipal === 'clientes' ? 'ativo' : ''}`}
+                >
+                  <Users size={14} />
+                  <span>Clientes</span>
+                </button>
+              )}
             </div>
 
             {abaPrincipal !== 'pdv' && (
-              <div className="hidden md:flex items-center gap-2.5 shrink-0">
-                <span className="hidden xl:inline text-[11px] font-medium text-slate-400">
-                  F2 OS • F4 PDV • F8 Orç.
-                </span>
+              <div className="hidden md:flex items-center gap-2 shrink-0">
+                {podeVerCustoLucro && (
+                  <button
+                    type="button"
+                    onClick={() => setModalCalculadoraPrecoVisivel(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-[11px] font-extrabold cursor-pointer"
+                    title="Calculadora Inteligente de Precificação & Risco de Bancada"
+                  >
+                    <Calculator size={13} />
+                    <span>Calc. Preço</span>
+                  </button>
+                )}
+                {podeGerenciarClientes && (
+                  <button
+                    type="button"
+                    onClick={() => setModalAntiAbandonoVisivel(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-[11px] font-extrabold cursor-pointer"
+                    title="Central Anti-Abandono de Aparelhos Esquecidos (15/30/90+ dias)"
+                  >
+                    <Scale size={13} />
+                    <span>Anti-Abandono</span>
+                    {aparelhosRetidos15dCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black leading-none">
+                        {aparelhosRetidos15dCount}
+                      </span>
+                    )}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setModalAgendaVisivel(true)}
@@ -2587,10 +2755,10 @@ export default function App() {
 
             {abaPrincipal === 'estoque' && (
               <div className="space-y-4">
-                {/* Indicadores do Estoque (Custos e potencial visíveis apenas ao Admin) */}
+                {/* Indicadores do Estoque (Custos visíveis conforme permissão ver_custo_lucro) */}
                 <div
                   className={`grid grid-cols-2 ${
-                    podeVerFinanceiro ? 'lg:grid-cols-4' : ''
+                    podeVerCustoLucro ? 'lg:grid-cols-4' : ''
                   } gap-2.5`}
                 >
                   <div className="card-kpi-item">
@@ -2609,7 +2777,7 @@ export default function App() {
                     </div>
                     <div className="text-[11px] text-slate-500 mt-0.5">Abaixo ou igual ao mínimo</div>
                   </div>
-                  {podeVerFinanceiro && (
+                  {podeVerCustoLucro && (
                     <>
                       <div className="card-kpi-item">
                         <div className="card-kpi-titulo">Custo em Estoque</div>
@@ -2711,11 +2879,11 @@ export default function App() {
                           <th className="py-2.5 px-3.5 font-extrabold">Item / Código</th>
                           <th className="py-2.5 px-3 font-extrabold">Categoria</th>
                           <th className="py-2.5 px-3 font-extrabold">Estoque</th>
-                          {podeVerFinanceiro && (
+                          {podeVerCustoLucro && (
                             <th className="py-2.5 px-3 font-extrabold text-right">Custo</th>
                           )}
                           <th className="py-2.5 px-3 font-extrabold text-right">
-                            {podeVerFinanceiro ? 'Venda / Margem' : 'Preço de Venda'}
+                            {podeVerCustoLucro ? 'Venda / Margem' : 'Preço de Venda'}
                           </th>
                           <th className="py-2.5 px-3.5 font-extrabold text-right">Ações</th>
                         </tr>
@@ -2798,7 +2966,7 @@ export default function App() {
                                   </span>
                                 )}
                               </td>
-                              {podeVerFinanceiro && (
+                              {podeVerCustoLucro && (
                                 <td className="py-2.5 px-3 text-right font-semibold text-slate-600 whitespace-nowrap">
                                   {formatarMoeda(item.precoCusto)}
                                 </td>
@@ -2807,7 +2975,7 @@ export default function App() {
                                 <div className="font-black text-slate-900">
                                   {formatarMoeda(item.precoVenda)}
                                 </div>
-                                {podeVerFinanceiro && margem !== null && (
+                                {podeVerCustoLucro && margem !== null && (
                                   <div className="text-[10px] font-bold text-emerald-700">
                                     +{margem}% margem
                                   </div>
@@ -2856,7 +3024,10 @@ export default function App() {
             {abaPrincipal === 'garantias' && (
               <GarantiasView
                 ordens={ordens}
+                estoque={estoque}
                 buscaExterna={busca}
+                podeImprimir={podeReimprimir}
+                podeAbrirRetorno={podeAbrirOs}
                 onAbrirOs={(os) => abrirModalOs(os, 'atendimento')}
                 onImprimirOs={(os) => setOsParaImprimir(os)}
                 onAbrirRetornoGarantia={handleAbrirRetornoGarantia}
@@ -2994,18 +3165,18 @@ export default function App() {
         }}
         onAbrirCameraCodigo={(cb) => setCameraConfig({ visivel: true, onDetectado: cb })}
         onSalvar={handleSalvarItemEstoque}
-        onExcluir={handleExcluirItemEstoque}
+        onExcluir={podeExcluirEstoque ? handleExcluirItemEstoque : undefined}
       />
 
       <ReposicaoEstoqueModal
-        visivel={podeGerenciarEstoque && modalReposicaoVisivel}
+        visivel={podeReporEstoque && modalReposicaoVisivel}
         estoque={estoque}
         onFechar={() => setModalReposicaoVisivel(false)}
         onConfirmarReposicao={handleConfirmarReposicaoLote}
       />
 
       <DespesasModal
-        visivel={podeVerFinanceiro && modalDespesasVisivel}
+        visivel={podeGerenciarDespesas && modalDespesasVisivel}
         despesas={despesas}
         onFechar={() => setModalDespesasVisivel(false)}
         onSalvarDespesa={(d) => {
@@ -3015,11 +3186,17 @@ export default function App() {
         onAlternarPago={(id) =>
           setDespesas((prev) => prev.map((d) => (d.id === id ? { ...d, pago: !d.pago } : d)))
         }
-        onExcluirDespesa={(id) => setDespesas((prev) => prev.filter((d) => d.id !== id))}
+        onExcluirDespesa={(id) => {
+          if (!ehAdminAtivo) {
+            mostrarToast('Apenas o Administrador pode excluir despesas.');
+            return;
+          }
+          setDespesas((prev) => prev.filter((d) => d.id !== id));
+        }}
       />
 
       <GestaoCaixaModal
-        visivel={modalCaixaVisivel}
+        visivel={podeGestaoCaixa && modalCaixaVisivel}
         sessaoAtiva={sessaoCaixaAtiva}
         sessoesHistorico={sessoesCaixa.filter((s) => s.status === 'fechado')}
         vendas={vendas}
@@ -3083,11 +3260,24 @@ export default function App() {
       />
 
       <EtiquetasModal
-        visivel={modalEtiquetasVisivel}
+        visivel={podeImprimirEtiquetas && modalEtiquetasVisivel}
         estoque={estoque}
         ordens={ordens}
         config={config}
         onFechar={() => setModalEtiquetasVisivel(false)}
+      />
+
+      <CentralAntiAbandonoModal
+        visivel={modalAntiAbandonoVisivel}
+        ordens={ordens}
+        config={config}
+        onFechar={() => setModalAntiAbandonoVisivel(false)}
+        onAbrirOs={(os) => abrirModalOs(os, 'atendimento')}
+      />
+
+      <CalculadoraPrecoReparoModal
+        visivel={modalCalculadoraPrecoVisivel}
+        onFechar={() => setModalCalculadoraPrecoVisivel(false)}
       />
 
       <CentroNotificacoesModal
@@ -3167,6 +3357,10 @@ export default function App() {
       <ManualUsuarioModal
         visivel={modalManualVisivel}
         onFechar={() => setModalManualVisivel(false)}
+        ehAdmin={ehAdminAtivo}
+        nomeLoja={config.nome}
+        nomeOperador={membroAtivo.nome}
+        permissoes={membroAtivo.permissoes}
       />
 
       <LeitorCameraModal
