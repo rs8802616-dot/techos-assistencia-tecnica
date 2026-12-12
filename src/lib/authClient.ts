@@ -89,9 +89,46 @@ export interface RespostaAuthServidor {
   revogada?: boolean;
   sessoesAtivas?: SessaoAtivaServidor[];
   eventosAuditoria?: EventoAuditoriaServidor[];
+  lojaNaoEncontrada?: boolean;
+  lojaBloqueada?: boolean;
+  lojas?: LojaRegistryItem[];
+  loja?: LojaRegistryItem;
+}
+
+export interface LojaRegistryItem {
+  lojaId: string;
+  nome: string;
+  slug: string;
+  ativa: boolean;
+  padrao?: boolean;
+  criadoEm?: number;
+  adminUsuario?: string;
 }
 
 const LOJA_ATUAL_KEY = 'assistencia_tec_v1_loja_id';
+
+export function normalizarSlugLoja(texto: string): string {
+  return String(texto || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+}
+
+export function extrairLojaDaUrl(): string {
+  if (typeof window === 'undefined' || !window.location) return '';
+  try {
+    const params = new URLSearchParams(window.location.search || '');
+    const bruto = params.get('loja') || '';
+    if (!bruto.trim()) return '';
+    return normalizarSlugLoja(bruto);
+  } catch {
+    return '';
+  }
+}
 
 export function isAmbienteProducaoWeb(): boolean {
   if (typeof window === 'undefined' || !window.location) return false;
@@ -102,6 +139,8 @@ export function isAmbienteProducaoWeb(): boolean {
 export function obterLojaIdAtual(): string {
   if (typeof window === 'undefined') return 'loja-matriz';
   try {
+    const lojaUrl = extrairLojaDaUrl();
+    if (lojaUrl) return lojaUrl;
     const salvo = window.localStorage.getItem(LOJA_ATUAL_KEY);
     return (salvo || 'loja-matriz').replace(/[^a-zA-Z0-9._-]/g, '_') || 'loja-matriz';
   } catch {
@@ -532,6 +571,8 @@ export async function sincronizarSessaoFirebase(
   lojaUsuarioRevogado: string | null;
   sessaoEncerrada: boolean;
   motivoEncerramento?: string;
+  lojaNaoEncontrada?: boolean;
+  lojaBloqueada?: boolean;
   sessao: SessaoServidor | null;
 }> {
   const st = await consultarStatusAuth(lojaId);
@@ -588,8 +629,46 @@ export async function sincronizarSessaoFirebase(
     lojaUsuarioRevogado: st.lojaUsuarioRevogado || null,
     sessaoEncerrada: Boolean(st.sessaoEncerrada),
     motivoEncerramento: st.motivoEncerramento,
+    lojaNaoEncontrada: Boolean(st.lojaNaoEncontrada),
+    lojaBloqueada: Boolean(st.lojaBloqueada),
     sessao: null,
   };
+}
+
+export async function listarLojasMasterServidor(): Promise<RespostaAuthServidor> {
+  return requisitarAuth({ acao: 'listar_lojas_master' });
+}
+
+export async function criarLojaMasterServidor(params: {
+  nome: string;
+  slug?: string;
+  adminNome?: string;
+  adminUsuario: string;
+  adminSenha: string;
+  lojaUsuario?: string;
+  lojaSenha?: string;
+}): Promise<RespostaAuthServidor> {
+  return requisitarAuth({
+    acao: 'criar_loja_master',
+    nome: params.nome,
+    slug: params.slug,
+    adminNome: params.adminNome,
+    adminUsuario: params.adminUsuario,
+    adminSenha: params.adminSenha,
+    lojaUsuario: params.lojaUsuario,
+    lojaSenha: params.lojaSenha,
+  });
+}
+
+export async function alternarLojaMasterServidor(
+  lojaId: string,
+  ativa: boolean
+): Promise<RespostaAuthServidor> {
+  return requisitarAuth({
+    acao: 'alternar_loja_master',
+    lojaId,
+    ativa,
+  });
 }
 
 export type EventoSessaoLocal =

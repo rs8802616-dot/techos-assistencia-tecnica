@@ -101,11 +101,13 @@ import {
   checarSessaoMasterServidor,
   deslogarCloudSeguro,
   escutarEventosSessaoLocal,
+  extrairLojaDaUrl,
   isAmbienteProducaoWeb,
   montarMembroDaSessao,
   notificarEventoSessaoLocal,
   obterLojaIdAtual,
   obterPermissoesPorRole,
+  salvarLojaIdAtual,
   sincronizarSessaoFirebase,
   validarMasterTokenServidor,
   verificarSessaoAtivaServidor,
@@ -144,6 +146,7 @@ import { AbaConfigModal, ConfiguracoesModal } from './components/ConfiguracoesMo
 import { TelaLoginModal } from './components/TelaLoginModal';
 import { TelaLoginGate } from './components/TelaLoginGate';
 import { PainelProgramadorView } from './components/PainelProgramadorView';
+import { UnrecognizedLinkView } from './components/UnrecognizedLinkView';
 import { ManualUsuarioModal } from './components/ManualUsuarioModal';
 import { LeitorCameraModal } from './components/LeitorCameraModal';
 import {
@@ -247,6 +250,8 @@ export default function App() {
   const [avisoSessaoEncerrada, setAvisoSessaoEncerrada] = useState<string>('');
   const [lojaSenhaRevogada, setLojaSenhaRevogada] = useState<boolean>(false);
   const [lojaUsuarioRevogado, setLojaUsuarioRevogado] = useState<string | null>(null);
+  const [lojaNaoEncontrada, setLojaNaoEncontrada] = useState<boolean>(false);
+  const [lojaBloqueada, setLojaBloqueada] = useState<boolean>(false);
   const hidratandoNuvemRef = useRef<boolean>(false);
 
   const [configPixOnline, setConfigPixOnline] = useState<ConfigPixOnline | null>(() =>
@@ -613,6 +618,10 @@ export default function App() {
   );
 
   const revalidarSessaoInicial = useCallback(async () => {
+    const lojaUrl = extrairLojaDaUrl();
+    if (lojaUrl) {
+      salvarLojaIdAtual(lojaUrl);
+    }
     const lojaId = obterLojaIdAtual();
     try {
       if (rotaMasterInfo.ehMasterUrl) {
@@ -634,6 +643,8 @@ export default function App() {
 
       const res = await sincronizarSessaoFirebase(lojaId);
       setServidorAuthConfigurado(Boolean(res.servidorConfigurado));
+      setLojaNaoEncontrada(Boolean(res.lojaNaoEncontrada));
+      setLojaBloqueada(Boolean(res.lojaBloqueada));
       setLojaSenhaRevogada(Boolean(res.lojaSenhaRevogada));
       setLojaUsuarioRevogado(res.lojaUsuarioRevogado || null);
       if (res.autenticado && res.sessao) {
@@ -1773,6 +1784,13 @@ export default function App() {
     sessaoNuvem &&
       (sessaoNuvem.is_master || String(sessaoNuvem.role || '').toLowerCase() === 'master')
   );
+  const lojaUrlAtiva = extrairLojaDaUrl();
+  const isLinkIncompletoOuInvalido = Boolean(
+    !ehSessaoMasterAtiva &&
+      (lojaNaoEncontrada ||
+        lojaBloqueada ||
+        (isAmbienteProducaoWeb() && !lojaUrlAtiva && !rotaMasterInfo.ehMasterUrl))
+  );
 
   return verificandoSessao ? (
     <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center gap-3 p-6">
@@ -1781,6 +1799,19 @@ export default function App() {
       </div>
       <div className="text-sm font-bold text-slate-200">Verificando sessão segura...</div>
     </div>
+  ) : isLinkIncompletoOuInvalido ? (
+    <UnrecognizedLinkView
+      titulo={
+        lojaBloqueada
+          ? 'Acesso da Loja Temporariamente Suspenso'
+          : 'Endereço Incompleto — Link de acesso não reconhecido'
+      }
+      descricao={
+        lojaBloqueada
+          ? 'O acesso desta assistência técnica foi suspenso pelo administrador do sistema. Entre em contato com o suporte para reativar.'
+          : 'O link utilizado não contém um identificador de loja válido (?loja=...). Utilize o link exclusivo fornecido para a sua assistência técnica.'
+      }
+    />
   ) : !sessaoLiberada ? (
     <TelaLoginGate
       equipe={equipe}

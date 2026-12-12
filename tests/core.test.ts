@@ -1423,3 +1423,24 @@ test('Ecossistema Fiscal (Focus NFe / Nuvem Fiscal), PIX Automático, Maquininha
   assert.ok(cupomCode.includes('consultarNfceVenda'));
   assert.ok(cupomCode.includes('cancelarNfceVenda'));
 });
+
+test('Multi-loja: links exclusivos (?loja=slug), isolamento e UnrecognizedLinkView', () => {
+  const raiz = path.resolve(import.meta.dirname, '..');
+  assert.ok(fs.existsSync(path.join(raiz, 'src', 'components', 'UnrecognizedLinkView.tsx')));
+  const authClientCode = fs.readFileSync(
+    path.join(raiz, 'src', 'lib', 'authClient.ts'),
+    'utf8'
+  );
+  const authApiCode = fs.readFileSync(path.join(raiz, 'api', 'auth.js'), 'utf8');
+  const masterCode = fs.readFileSync(
+    path.join(raiz, 'src', 'components', 'PainelProgramadorView.tsx'),
+    'utf8'
+  );
+
+  assert.ok(authClientCode.includes('extrairLojaDaUrl'));
+  assert.ok(authClientCode.includes('normalizarSlugLoja'));
+  assert.ok(authApiCode.includes('listar_lojas_master'));
+  assert.ok(authApiCode.includes('criar_loja_master'));
+  assert.ok(authApiCode.includes('verificarLojaAutorizada'));
+  assert.ok(masterCode.includes('Copiar Link Exclusivo'));
+});

@@ -5,8 +5,38 @@
 
 const PREFIXO_LOCAL = 'assistencia_tec_v1_';
 
+function obterLojaScopeLocal(): string {
+  if (typeof window === 'undefined') return 'loja-matriz';
+  try {
+    const params = new URLSearchParams(window.location?.search || '');
+    const brutoUrl = params.get('loja') || '';
+    if (brutoUrl.trim()) {
+      const limpoUrl = brutoUrl
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48);
+      if (limpoUrl) return limpoUrl;
+    }
+    const salvo = window.localStorage?.getItem('assistencia_tec_v1_loja_id') || '';
+    return (salvo || 'loja-matriz').replace(/[^a-zA-Z0-9._-]/g, '_') || 'loja-matriz';
+  } catch {
+    return 'loja-matriz';
+  }
+}
+
 function normalizarChave(key: string): string {
-  return key.startsWith(PREFIXO_LOCAL) ? key : `${PREFIXO_LOCAL}${key}`;
+  const lojaScope = obterLojaScopeLocal();
+  const base =
+    lojaScope && lojaScope !== 'loja-matriz' ? `${PREFIXO_LOCAL}${lojaScope}_` : PREFIXO_LOCAL;
+  if (key.startsWith(PREFIXO_LOCAL)) {
+    const semPrefixo = key.slice(PREFIXO_LOCAL.length);
+    return `${base}${semPrefixo}`;
+  }
+  return `${base}${key}`;
 }
 
 export function lerJsonStorage<T>(key: string, fallback: T): T {

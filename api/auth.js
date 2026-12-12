@@ -690,6 +690,71 @@ function montarChaveLockout(lojaId, usuario) {
   )}`;
 }
 
+function normalizarSlugLojaServer(texto) {
+  return String(texto || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+}
+
+async function lerRegistroLojas(sa, accessToken, timeoutMs = 6000) {
+  const reg = await lerDocFirestore(sa, accessToken, 'config_sistema', 'lojas_registry', timeoutMs).catch(
+    () => null
+  );
+  const listaBruta = Array.isArray(reg?.lojas) ? reg.lojas : [];
+  const mapa = new Map();
+  mapa.set('loja-matriz', {
+    lojaId: 'loja-matriz',
+    nome: 'Loja Matriz (Padrão)',
+    slug: 'loja-matriz',
+    ativa: true,
+    padrao: true,
+    criadoEm: 0,
+  });
+  for (const item of listaBruta) {
+    if (!item || !item.lojaId) continue;
+    const idLimpo = sanitizarChaveLockout(item.lojaId);
+    mapa.set(idLimpo, {
+      lojaId: idLimpo,
+      nome: sanitizarTextoCurto(item.nome || idLimpo, 120) || idLimpo,
+      slug: normalizarSlugLojaServer(item.slug || idLimpo) || idLimpo,
+      ativa: item.ativa !== false,
+      padrao: idLimpo === 'loja-matriz' || Boolean(item.padrao),
+      criadoEm: Number(item.criadoEm || 0),
+      adminUsuario: item.adminUsuario ? String(item.adminUsuario) : undefined,
+    });
+  }
+  return Array.from(mapa.values());
+}
+
+async function verificarLojaAutorizada(sa, accessToken, lojaId, timeoutMs = 4500) {
+  const idLimpo = sanitizarChaveLockout(lojaId || 'loja-matriz');
+  if (idLimpo === 'loja-matriz') {
+    const lista = await lerRegistroLojas(sa, accessToken, timeoutMs);
+    const matriz = lista.find((l) => l.lojaId === 'loja-matriz');
+    return { existe: true, ativa: matriz ? matriz.ativa !== false : true, loja: matriz || null };
+  }
+  const lista = await lerRegistroLojas(sa, accessToken, timeoutMs);
+  const encontrada = lista.find(
+    (l) => l.lojaId === idLimpo || l.slug === normalizarSlugLojaServer(idLimpo)
+  );
+  if (encontrada) {
+    return { existe: true, ativa: encontrada.ativa !== false, loja: encontrada };
+  }
+  const [boot, assist] = await Promise.all([
+    lerDocFirestore(sa, accessToken, 'config_sistema', `bootstrap_${idLimpo}`, timeoutMs).catch(() => null),
+    lerDocFirestore(sa, accessToken, 'assistencias', idLimpo, timeoutMs).catch(() => null),
+  ]);
+  if (boot || assist) {
+    return { existe: true, ativa: true, loja: null };
+  }
+  return { existe: false, ativa: false, loja: null };
+}
+
 async function consultarEstadoLockout(sa, accessToken, lojaId, lockoutKey) {
   const agora = Date.now();
   const memEstado = memLockout.get(lockoutKey) || null;
@@ -986,19 +1051,48 @@ export default async function handler(req, res) {
 
     try {
       const accessToken = await obterAccessTokenAdmin(sa, 4500);
+      const authLoja = await verificarLojaAutorizada(sa, accessToken, lojaId, 4500);
+      if (!authLoja.existe && !isSessaoMaster(sessao)) {
+        return res.status(200).json({
+          ok: true,
+          servidorConfigurado: true,
+          autenticado: false,
+          lojaNaoEncontrada: true,
+          precisaSetup: false,
+          databaseId: dbId,
+          sessao: null,
+        });
+      }
+      if (!authLoja.ativa && !isSessaoMaster(sessao)) {
+        return res.status(200).json({
+          ok: true,
+          servidorConfigurado: true,
+          autenticado: false,
+          lojaBloqueada: true,
+          precisaSetup: false,
+          databaseId: dbId,
+          sessao: null,
+        });
+      }
+
+      const sessaoMesmaLoja =
+        sessao && (isSessaoMaster(sessao) || !sessao.lojaId || sanitizarChaveLockout(sessao.lojaId) === lojaId);
+
       const [boot, checkSessao] = await Promise.all([
         lerDocFirestore(sa, accessToken, 'config_sistema', `bootstrap_${lojaId}`, 4500),
-        sessao
+        sessaoMesmaLoja
           ? validarSessaoServidor(sa, accessToken, sessao, 4500)
-          : Promise.resolve({ valida: true }),
+          : Promise.resolve({ valida: false, motivo: 'Sessão pertence a outra loja.' }),
       ]);
       bootstrapDoc = boot;
       precisaSetup = !bootstrapDoc?.adminInicializado;
-      if (sessao && !checkSessao.valida) {
+      if (sessao && (!sessaoMesmaLoja || !checkSessao.valida)) {
         sessaoValida = false;
-        sessaoEncerrada = true;
-        motivoEncerramento = checkSessao.motivo || 'Sessão encerrada por segurança.';
-        res.setHeader('Set-Cookie', montarHeaderSetCookieSessao('', req, 0));
+        if (sessaoMesmaLoja && !checkSessao.valida) {
+          sessaoEncerrada = true;
+          motivoEncerramento = checkSessao.motivo || 'Sessão encerrada por segurança.';
+          res.setHeader('Set-Cookie', montarHeaderSetCookieSessao('', req, 0));
+        }
       }
     } catch {
       precisaSetup = false;
@@ -1450,6 +1544,22 @@ export default async function handler(req, res) {
     const senha = String(body?.senha || '');
     if (!usuario || !senha) {
       return res.status(400).json({ ok: false, error: 'Informe usuário e senha.' });
+    }
+
+    const authLoja = await verificarLojaAutorizada(sa, accessToken, lojaId);
+    if (!authLoja.existe) {
+      return res.status(404).json({
+        ok: false,
+        lojaNaoEncontrada: true,
+        error: 'Link de loja não reconhecido ou não cadastrado.',
+      });
+    }
+    if (!authLoja.ativa) {
+      return res.status(403).json({
+        ok: false,
+        lojaBloqueada: true,
+        error: 'O acesso desta loja está temporariamente suspenso.',
+      });
     }
 
     const lockoutKey = montarChaveLockout(lojaId, usuario);
@@ -1933,6 +2043,161 @@ export default async function handler(req, res) {
       lojaPermissoes: sanitizarPermissoesOperadorServidor(bootstrapDoc?.lojaPermissoes, 'loja'),
       permissoesEquipe: bootstrapDoc?.permissoesEquipe || null,
     });
+  }
+
+  if (acao === 'listar_lojas_master') {
+    const sessao = lerSessaoCookie(req, segredoSessao);
+    if (!isSessaoMaster(sessao)) {
+      return res.status(403).json({ ok: false, error: 'Apenas o Programador Master pode listar lojas.' });
+    }
+    const lojas = await lerRegistroLojas(sa, accessToken);
+    return res.status(200).json({ ok: true, lojas });
+  }
+
+  if (acao === 'criar_loja_master') {
+    const sessao = lerSessaoCookie(req, segredoSessao);
+    if (!isSessaoMaster(sessao)) {
+      return res.status(403).json({ ok: false, error: 'Apenas o Programador Master pode criar lojas.' });
+    }
+    const nome = sanitizarTextoCurto(body?.nome || '', 120);
+    const slugBruto = normalizarSlugLojaServer(body?.slug || nome);
+    if (!nome || !slugBruto || slugBruto.length < 3) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Informe um nome e identificador (slug) válido com pelo menos 3 caracteres.',
+      });
+    }
+    const adminNome = sanitizarTextoCurto(body?.adminNome || 'Administrador', 80) || 'Administrador';
+    const adminUsuario = normalizarIdentificador(body?.adminUsuario || '');
+    const adminSenha = String(body?.adminSenha || '');
+    const lojaUsuario = normalizarIdentificador(body?.lojaUsuario || '');
+    const lojaSenha = String(body?.lojaSenha || '');
+
+    if (!adminUsuario || !adminSenha) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Informe o usuário e senha do Administrador da nova loja.',
+      });
+    }
+    const checkAdmin = validarPoliticaSenhaServidor(adminSenha);
+    if (!checkAdmin.ok) {
+      return res.status(400).json({ ok: false, error: `Senha do Admin: ${checkAdmin.erro}` });
+    }
+    if ((lojaUsuario && !lojaSenha) || (!lojaUsuario && lojaSenha)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Para criar o login da Loja / Funcionário, preencha usuário e senha.',
+      });
+    }
+    if (lojaUsuario && lojaSenha) {
+      if (lojaUsuario === adminUsuario) {
+        return res.status(400).json({
+          ok: false,
+          error: 'O usuário da Loja / Funcionário deve ser diferente do usuário Admin.',
+        });
+      }
+      const checkLoja = validarPoliticaSenhaServidor(lojaSenha);
+      if (!checkLoja.ok) {
+        return res.status(400).json({ ok: false, error: `Senha da Loja: ${checkLoja.erro}` });
+      }
+    }
+
+    const lojasAtuais = await lerRegistroLojas(sa, accessToken);
+    if (lojasAtuais.some((l) => l.lojaId === slugBruto || l.slug === slugBruto)) {
+      return res.status(409).json({
+        ok: false,
+        error: `Já existe uma loja cadastrada com o identificador "${slugBruto}".`,
+      });
+    }
+
+    const agoraMs = Date.now();
+    const agoraIso = new Date(agoraMs).toISOString();
+    const novaLoja = {
+      lojaId: slugBruto,
+      nome,
+      slug: slugBruto,
+      ativa: true,
+      padrao: false,
+      criadoEm: agoraMs,
+      adminUsuario,
+    };
+
+    const tarefas = [
+      gravarDocFirestore(sa, accessToken, 'config_sistema', 'lojas_registry', {
+        lojas: [...lojasAtuais, novaLoja],
+        atualizadoEm: agoraIso,
+      }),
+      gravarDocFirestore(sa, accessToken, 'config_sistema', `bootstrap_${slugBruto}`, {
+        lojaId: slugBruto,
+        lojaNome: nome,
+        adminInicializado: true,
+        adminUsuario,
+        adminNome,
+        lojaUsuario: lojaUsuario || null,
+        lojaSenhaRevogada: false,
+        atualizadoEm: agoraIso,
+      }),
+      gravarDocFirestore(sa, accessToken, 'credenciais_acesso', montarIdCredencial(slugBruto, adminUsuario), {
+        uid: `uid_${slugBruto}_membro_dono`,
+        lojaId: slugBruto,
+        lojaNome: nome,
+        operadorId: 'membro_dono',
+        nome: adminNome,
+        usuario: adminUsuario,
+        cargo: 'Dono / Administrador',
+        role: 'dono',
+        ativo: true,
+        senhaRevogada: false,
+        senhaHash: criarHashSenhaPbkdf2(adminSenha),
+        atualizadoEm: agoraIso,
+      }),
+      gravarDocFirestore(sa, accessToken, 'assistencias', slugBruto, {
+        lojaId: slugBruto,
+        nome,
+        subtitulo: 'Assistência Técnica Especializada',
+        atualizadoEm: agoraIso,
+      }),
+    ];
+
+    if (lojaUsuario && lojaSenha) {
+      tarefas.push(
+        gravarDocFirestore(sa, accessToken, 'credenciais_acesso', montarIdCredencial(slugBruto, lojaUsuario), {
+          uid: `uid_${slugBruto}_membro_loja`,
+          lojaId: slugBruto,
+          lojaNome: nome,
+          operadorId: 'membro_loja',
+          nome: 'Loja / Funcionário',
+          usuario: lojaUsuario,
+          cargo: 'Loja / Funcionário',
+          role: 'loja',
+          ativo: true,
+          senhaRevogada: false,
+          senhaHash: criarHashSenhaPbkdf2(lojaSenha),
+          atualizadoEm: agoraIso,
+        })
+      );
+    }
+
+    await Promise.all(tarefas);
+    return res.status(200).json({ ok: true, loja: novaLoja });
+  }
+
+  if (acao === 'alternar_loja_master') {
+    const sessao = lerSessaoCookie(req, segredoSessao);
+    if (!isSessaoMaster(sessao)) {
+      return res.status(403).json({ ok: false, error: 'Apenas o Programador Master pode alterar lojas.' });
+    }
+    const alvoId = sanitizarChaveLockout(body?.lojaId || '');
+    const ativa = body?.ativa !== false;
+    const lojasAtuais = await lerRegistroLojas(sa, accessToken);
+    const atualizadas = lojasAtuais.map((l) =>
+      l.lojaId === alvoId ? { ...l, ativa: l.padrao ? true : ativa } : l
+    );
+    await gravarDocFirestore(sa, accessToken, 'config_sistema', 'lojas_registry', {
+      lojas: atualizadas,
+      atualizadoEm: new Date().toISOString(),
+    });
+    return res.status(200).json({ ok: true, lojas: atualizadas });
   }
 
   if (acao === 'master_configurar_acessos') {

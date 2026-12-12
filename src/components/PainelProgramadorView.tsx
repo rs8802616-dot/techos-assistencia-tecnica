@@ -2,12 +2,17 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   ArrowRight,
+  Check,
+  Copy,
   Crown,
+  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
+  Link2,
   Lock,
   LogOut,
+  Plus,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -16,11 +21,16 @@ import {
 } from 'lucide-react';
 import {
   EventoAuditoriaServidor,
+  LojaRegistryItem,
   SessaoAtivaServidor,
   SessaoServidor,
+  alternarLojaMasterServidor,
+  criarLojaMasterServidor,
   encerrarSessaoRemotaServidor,
+  listarLojasMasterServidor,
   listarSegurancaServidor,
   masterConfigurarAcessosServidor,
+  normalizarSlugLoja,
   revogarLockoutServidor,
   revogarSenhaLojaServidor,
 } from '../lib/authClient';
@@ -87,10 +97,33 @@ export const PainelProgramadorView: React.FC<PainelProgramadorViewProps> = ({
   const [msgSucesso, setMsgSucesso] = useState('');
   const [msgErro, setMsgErro] = useState('');
 
+  const [lojas, setLojas] = useState<LojaRegistryItem[]>([]);
+  const [lojaSelecionadaId, setLojaSelecionadaId] = useState<string>(
+    sessaoNuvem.lojaId || 'loja-matriz'
+  );
+  const [linkCopiadoId, setLinkCopiadoId] = useState<string>('');
+  const [mostrarFormNovaLoja, setMostrarFormNovaLoja] = useState(false);
+  const [novaLojaNome, setNovaLojaNome] = useState('');
+  const [novaLojaSlug, setNovaLojaSlug] = useState('');
+  const [novaLojaAdminUser, setNovaLojaAdminUser] = useState('admin');
+  const [novaLojaAdminSenha, setNovaLojaAdminSenha] = useState('');
+  const [novaLojaFuncUser, setNovaLojaFuncUser] = useState('loja');
+  const [novaLojaFuncSenha, setNovaLojaFuncSenha] = useState('');
+
+  const carregarLojas = useCallback(async () => {
+    const res = await listarLojasMasterServidor().catch(() => null);
+    if (res?.ok && Array.isArray(res.lojas)) {
+      setLojas(res.lojas);
+    }
+  }, []);
+
   const carregarSeguranca = useCallback(async () => {
     setCarregando(true);
     try {
-      const res = await listarSegurancaServidor(sessaoNuvem.lojaId);
+      const [res] = await Promise.all([
+        listarSegurancaServidor(lojaSelecionadaId),
+        carregarLojas(),
+      ]);
       if (!res.ok) {
         setMsgErro(res.error || 'Não foi possível consultar o painel de segurança.');
         return;
@@ -99,13 +132,17 @@ export const PainelProgramadorView: React.FC<PainelProgramadorViewProps> = ({
       setLojaAtualServidor(res.lojaUsuario || null);
       setLojaSenhaRevogadaStatus(Boolean(res.lojaSenhaRevogada));
       if (res.adminUsuario) setAdminUsuario(res.adminUsuario);
+      else setAdminUsuario('admin');
       if (res.lojaUsuario) setLojaUsuario(res.lojaUsuario);
+      else setLojaUsuario('loja');
+      const lojaObj = lojas.find((l) => l.lojaId === lojaSelecionadaId);
+      if (lojaObj?.nome) setLojaNome(lojaObj.nome);
       setSessoesAtivas(res.sessoesAtivas || []);
       setEventosAuditoria(res.eventosAuditoria || []);
     } finally {
       setCarregando(false);
     }
-  }, [sessaoNuvem.lojaId]);
+  }, [lojaSelecionadaId, carregarLojas]);
 
   useEffect(() => {
     void carregarSeguranca();
@@ -135,7 +172,7 @@ export const PainelProgramadorView: React.FC<PainelProgramadorViewProps> = ({
     setSalvando(true);
     try {
       const res = await masterConfigurarAcessosServidor({
-        lojaId: sessaoNuvem.lojaId,
+        lojaId: lojaSelecionadaId,
         lojaNome: lojaNome.trim() || nomeLojaAtual,
         adminNome: adminNome.trim() || 'Administrador',
         adminUsuario,
@@ -177,7 +214,7 @@ export const PainelProgramadorView: React.FC<PainelProgramadorViewProps> = ({
     setSalvando(true);
     try {
       const res = await masterConfigurarAcessosServidor({
-        lojaId: sessaoNuvem.lojaId,
+        lojaId: lojaSelecionadaId,
         lojaNome: lojaNome.trim() || nomeLojaAtual,
         lojaUsuario,
         lojaSenha,
@@ -209,7 +246,7 @@ export const PainelProgramadorView: React.FC<PainelProgramadorViewProps> = ({
     }
     setSalvando(true);
     try {
-      const res = await revogarSenhaLojaServidor(sessaoNuvem.lojaId);
+      const res = await revogarSenhaLojaServidor(lojaSelecionadaId);
       if (!res.ok) {
         setMsgErro(res.error || 'Falha ao revogar a senha da loja.');
         return;
@@ -228,7 +265,7 @@ export const PainelProgramadorView: React.FC<PainelProgramadorViewProps> = ({
     setMsgSucesso('');
     setSalvando(true);
     try {
-      const res = await revogarLockoutServidor(sessaoNuvem.lojaId);
+      const res = await revogarLockoutServidor(lojaSelecionadaId);
       if (!res.ok && !res.revogado) {
         setMsgErro(res.error || 'Não foi possível desbloquear.');
         return;
@@ -247,7 +284,7 @@ export const PainelProgramadorView: React.FC<PainelProgramadorViewProps> = ({
     try {
       const res = await encerrarSessaoRemotaServidor({
         operadorId: sessao.operadorId,
-        lojaId: sessaoNuvem.lojaId,
+        lojaId: lojaSelecionadaId,
         motivo: 'Sessão encerrada pelo Programador Master.',
       });
       if (!res.ok) {
@@ -319,6 +356,302 @@ export const PainelProgramadorView: React.FC<PainelProgramadorViewProps> = ({
             ⚠️ {msgErro}
           </div>
         )}
+
+        {/* Lojas & Links Exclusivos */}
+        <div className="bg-slate-900 border border-sky-500/30 rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2 font-black text-sm text-sky-300">
+                <Link2 size={17} />
+                <span>Lojas Cadastradas &amp; Links Exclusivos (Multi-Loja)</span>
+              </div>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Cada loja tem seu próprio banco de dados isolado na nuvem e seu link exclusivo{' '}
+                <code className="text-sky-300">/?loja=identificador</code>. Sem o link da loja, ninguém acessa os dados.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMostrarFormNovaLoja((v) => !v)}
+              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus size={14} />
+              <span>{mostrarFormNovaLoja ? 'Cancelar' : 'Nova Loja / Link'}</span>
+            </button>
+          </div>
+
+          {mostrarFormNovaLoja && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setMsgErro('');
+                setMsgSucesso('');
+                const slugFinal = normalizarSlugLoja(novaLojaSlug || novaLojaNome);
+                if (!novaLojaNome.trim() || slugFinal.length < 3) {
+                  setMsgErro('Informe o nome da loja e um identificador com ao menos 3 caracteres.');
+                  return;
+                }
+                const polAdmin = validarPoliticaSenha(novaLojaAdminSenha, novaLojaAdminUser);
+                if (!polAdmin.valido) {
+                  setMsgErro(`Admin da Nova Loja: ${polAdmin.erro}`);
+                  return;
+                }
+                if (novaLojaFuncUser.trim() && novaLojaFuncSenha.trim()) {
+                  const polFunc = validarPoliticaSenha(novaLojaFuncSenha, novaLojaFuncUser);
+                  if (!polFunc.valido) {
+                    setMsgErro(`Funcionário da Nova Loja: ${polFunc.erro}`);
+                    return;
+                  }
+                }
+                setSalvando(true);
+                try {
+                  const res = await criarLojaMasterServidor({
+                    nome: novaLojaNome.trim(),
+                    slug: slugFinal,
+                    adminUsuario: novaLojaAdminUser.trim(),
+                    adminSenha: novaLojaAdminSenha,
+                    lojaUsuario: novaLojaFuncUser.trim() || undefined,
+                    lojaSenha: novaLojaFuncSenha || undefined,
+                  });
+                  if (!res.ok || !res.loja) {
+                    setMsgErro(res.error || 'Não foi possível criar a loja.');
+                    return;
+                  }
+                  const linkGerado = `${window.location.origin}/?loja=${res.loja.lojaId}`;
+                  setMostrarFormNovaLoja(false);
+                  setNovaLojaNome('');
+                  setNovaLojaSlug('');
+                  setNovaLojaAdminSenha('');
+                  setNovaLojaFuncSenha('');
+                  setLojaSelecionadaId(res.loja.lojaId);
+                  setMsgSucesso(`✅ Loja "${res.loja.nome}" criada! Link exclusivo: ${linkGerado}`);
+                  await carregarLojas();
+                } finally {
+                  setSalvando(false);
+                }
+              }}
+              className="p-4 rounded-xl bg-slate-950 border border-emerald-500/30 space-y-3"
+            >
+              <div className="text-xs font-black text-emerald-300">
+                Cadastrar Nova Assistência Técnica Isolada
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    Nome da Loja / Assistência
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={novaLojaNome}
+                    onChange={(e) => {
+                      setNovaLojaNome(e.target.value);
+                      if (!novaLojaSlug || novaLojaSlug === normalizarSlugLoja(novaLojaNome)) {
+                        setNovaLojaSlug(normalizarSlugLoja(e.target.value));
+                      }
+                    }}
+                    placeholder="Ex: TechCell Centro"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    Identificador do Link (?loja=...)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={novaLojaSlug}
+                    onChange={(e) => setNovaLojaSlug(normalizarSlugLoja(e.target.value))}
+                    placeholder="techcell-centro"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-sky-300 font-mono"
+                  />
+                </div>
+                <div className="flex flex-col justify-end text-[11px] text-slate-400">
+                  <span>Link gerado:</span>
+                  <code className="text-emerald-300 truncate">
+                    {typeof window !== 'undefined' ? window.location.origin : ''}/?loja=
+                    {novaLojaSlug || 'slug'}
+                  </code>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    Usuário Admin
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={novaLojaAdminUser}
+                    onChange={(e) => setNovaLojaAdminUser(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    Senha Admin (mín. 8 chars)
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={novaLojaAdminSenha}
+                    onChange={(e) => setNovaLojaAdminSenha(e.target.value)}
+                    placeholder="Ex: Admin2026"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    Usuário Funcionário (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={novaLojaFuncUser}
+                    onChange={(e) => setNovaLojaFuncUser(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    Senha Funcionário (opcional)
+                  </label>
+                  <input
+                    type="password"
+                    value={novaLojaFuncSenha}
+                    onChange={(e) => setNovaLojaFuncSenha(e.target.value)}
+                    placeholder="Ex: Loja2026"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={salvando}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                >
+                  {salvando ? 'Criando loja...' : 'Criar Loja & Gerar Link'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {(lojas.length > 0
+              ? lojas
+              : [
+                  {
+                    lojaId: 'loja-matriz',
+                    nome: nomeLojaAtual || 'Loja Matriz (Padrão)',
+                    slug: 'loja-matriz',
+                    ativa: true,
+                    padrao: true,
+                  },
+                ]
+            ).map((loja) => {
+              const selecionada = lojaSelecionadaId === loja.lojaId;
+              const linkCompleto =
+                typeof window !== 'undefined'
+                  ? `${window.location.origin}/?loja=${encodeURIComponent(loja.lojaId)}`
+                  : `/?loja=${loja.lojaId}`;
+              return (
+                <div
+                  key={loja.lojaId}
+                  onClick={() => setLojaSelecionadaId(loja.lojaId)}
+                  className={`p-3.5 rounded-xl border transition cursor-pointer space-y-2 ${
+                    selecionada
+                      ? 'bg-sky-950/50 border-sky-400/70'
+                      : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-black text-white truncate flex items-center gap-1.5">
+                        <Store size={13} className="text-sky-400 shrink-0" />
+                        <span>{loja.nome}</span>
+                        {selecionada && (
+                          <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[9px] font-extrabold">
+                            Gerenciando
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-400 font-mono truncate">
+                        /?loja={loja.lojaId}
+                      </div>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        loja.ativa !== false
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-rose-500/20 text-rose-300'
+                      }`}
+                    >
+                      {loja.ativa !== false ? 'Ativa' : 'Suspensa'}
+                    </span>
+                  </div>
+
+                  <div
+                    className="flex flex-wrap items-center gap-2 pt-1"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(linkCompleto).catch(() => {});
+                        setLinkCopiadoId(loja.lojaId);
+                        setTimeout(() => setLinkCopiadoId(''), 2000);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      {linkCopiadoId === loja.lojaId ? (
+                        <Check size={12} />
+                      ) : (
+                        <Copy size={12} />
+                      )}
+                      <span>
+                        {linkCopiadoId === loja.lojaId ? 'Link Copiado!' : 'Copiar Link Exclusivo'}
+                      </span>
+                    </button>
+
+                    <a
+                      href={linkCompleto}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold inline-flex items-center gap-1 no-underline"
+                    >
+                      <ExternalLink size={12} />
+                      <span>Abrir</span>
+                    </a>
+
+                    {!loja.padrao && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setSalvando(true);
+                          try {
+                            const r = await alternarLojaMasterServidor(
+                              loja.lojaId,
+                              loja.ativa === false
+                            );
+                            if (r.ok && r.lojas) setLojas(r.lojas);
+                          } finally {
+                            setSalvando(false);
+                          }
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-[11px] font-bold cursor-pointer"
+                      >
+                        {loja.ativa !== false ? 'Suspender' : 'Reativar'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
 
         {/* Cards de Criação/Redefinição de Credenciais */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
