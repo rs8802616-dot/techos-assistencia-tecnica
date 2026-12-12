@@ -322,6 +322,48 @@ export interface ConfigAssistencia {
   proximoNumeroOrcamento?: number;
 }
 
+export interface ConfigFiscalAssistencia {
+  habilitado: boolean;
+  ambiente: 'homologacao' | 'producao';
+  razaoSocial: string;
+  inscricaoEstadual: string;
+  regimeTributario: '1' | '2' | '3' | '4';
+  uf: string;
+  codigoMunicipioIbge: string;
+  serieNfce: number;
+  proximoNumeroNfce: number;
+  idCsc: string;
+  codigoCsc: string;
+  ncmPadrao: string;
+  cfopPadrao: string;
+  csosnPadrao: string;
+  emitirAutomaticoNoPdv: boolean;
+  taxaCreditoPct: number;
+  taxaDebitoPct: number;
+  taxaPixOnlinePct: number;
+}
+
+export const CONFIG_FISCAL_PADRAO: ConfigFiscalAssistencia = {
+  habilitado: false,
+  ambiente: 'homologacao',
+  razaoSocial: '',
+  inscricaoEstadual: '',
+  regimeTributario: '1',
+  uf: 'SP',
+  codigoMunicipioIbge: '',
+  serieNfce: 1,
+  proximoNumeroNfce: 1,
+  idCsc: '000001',
+  codigoCsc: '',
+  ncmPadrao: '85177900',
+  cfopPadrao: '5102',
+  csosnPadrao: '102',
+  emitirAutomaticoNoPdv: false,
+  taxaCreditoPct: 3.49,
+  taxaDebitoPct: 1.49,
+  taxaPixOnlinePct: 0,
+};
+
 export interface CompraFiadoItem {
   codigo: string;
   nome: string;

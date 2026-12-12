@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { Minus, Plus, ShoppingCart, Trash2 } from 'lucide-react';
+import { Minus, Plus, ShoppingCart, Trash2, Users } from 'lucide-react';
 import { Cliente, ConfigAssistencia, FormaPagamento, ItemCarrinho } from '../types';
 import { formatarMoeda } from '../utils/formatters';
+import { mascaraCpfCnpj } from '../lib/mascaras';
 import { PixQrCodeBox } from './PixQrCodeBox';
 
 interface CaixaPdvLateralPanelProps {
@@ -15,12 +16,14 @@ interface CaixaPdvLateralPanelProps {
   onLimparCarrinho: () => void;
   onAbrirCaixa: () => void;
   onAbrirCadastroCliente: () => void;
+  onAbrirConfigPix?: () => void;
   onFinalizarVenda: (dados: {
     formaPagamento: FormaPagamento;
     clienteId?: string;
     desconto: number;
     valorRecebido?: number;
     troco?: number;
+    cpfNaNota?: string;
   }) => boolean;
 }
 
@@ -43,6 +46,7 @@ export const CaixaPdvLateralPanel: React.FC<CaixaPdvLateralPanelProps> = ({
   onLimparCarrinho,
   onAbrirCaixa,
   onAbrirCadastroCliente,
+  onAbrirConfigPix,
   onFinalizarVenda,
 }) => {
   const [formaPagamento, setFormaPagamento] = useState<FormaPagamento>('pix');
@@ -52,7 +56,9 @@ export const CaixaPdvLateralPanel: React.FC<CaixaPdvLateralPanelProps> = ({
   const [valorRecebidoStr, setValorRecebidoStr] = useState<string>('');
   const [clienteId, setClienteId] = useState<string>('');
   const [buscaClienteFiado, setBuscaClienteFiado] = useState<string>('');
-  const [mostrarQrPix, setMostrarQrPix] = useState<boolean>(false);
+  const [mostrarQrPix, setMostrarQrPix] = useState<boolean>(true);
+  const [dividirPessoas, setDividirPessoas] = useState<number>(1);
+  const [cpfNaNota, setCpfNaNota] = useState<string>('');
 
   const subtotal = useMemo(
     () =>
@@ -92,12 +98,14 @@ export const CaixaPdvLateralPanel: React.FC<CaixaPdvLateralPanelProps> = ({
       desconto,
       valorRecebido: formaPagamento === 'dinheiro' ? recebido || total : undefined,
       troco: formaPagamento === 'dinheiro' ? troco : undefined,
+      cpfNaNota: cpfNaNota.trim() || undefined,
     });
     if (ok) {
       setDescontoStr('');
       setMostrarDesconto(false);
       setValorRecebidoStr('');
-      setMostrarQrPix(false);
+      setDividirPessoas(1);
+      setCpfNaNota('');
     }
   };
 
@@ -311,8 +319,8 @@ export const CaixaPdvLateralPanel: React.FC<CaixaPdvLateralPanelProps> = ({
             </div>
           )}
 
-          {formaPagamento === 'pix' && config.chavePix && (
-            <div>
+          {formaPagamento === 'pix' && (
+            <div className="space-y-1.5">
               <button
                 type="button"
                 onClick={() => setMostrarQrPix((v) => !v)}
@@ -321,17 +329,53 @@ export const CaixaPdvLateralPanel: React.FC<CaixaPdvLateralPanelProps> = ({
                 {mostrarQrPix ? 'Ocultar QR Code PIX' : 'Mostrar QR Code PIX na Tela'}
               </button>
               {mostrarQrPix && (
-                <div className="mt-2">
-                  <PixQrCodeBox
-                    chavePix={config.chavePix}
-                    nomeRecebedor={config.nome}
-                    cidadeRecebedor={config.cidade}
-                    valor={total}
-                    tamanhoQr={120}
-                    compacto
-                  />
-                </div>
+                <PixQrCodeBox
+                  chavePix={config.chavePix}
+                  nomeRecebedor={config.nome}
+                  cidadeRecebedor={config.cidade}
+                  valor={dividirPessoas > 1 ? Number((total / dividirPessoas).toFixed(2)) : total}
+                  tamanhoQr={118}
+                  compacto
+                  onAbrirConfigPix={onAbrirConfigPix}
+                />
               )}
+            </div>
+          )}
+
+          {/* Dividir Conta & CPF na Nota */}
+          <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
+            {formaPagamento !== 'fiado' && (
+              <div className="inline-flex items-center gap-1 bg-slate-100 border border-slate-200 rounded-lg px-2 py-1 text-[11px] font-bold text-slate-700">
+                <Users size={12} className="text-sky-600" />
+                <span>Dividir:</span>
+                <select
+                  value={dividirPessoas}
+                  onChange={(e) => setDividirPessoas(Math.max(1, Number(e.target.value) || 1))}
+                  className="bg-transparent font-extrabold text-slate-900 outline-none cursor-pointer"
+                >
+                  <option value={1}>1x (Integral)</option>
+                  {[2, 3, 4, 5, 6, 8, 10].map((n) => (
+                    <option key={n} value={n}>
+                      {n} pessoas
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <input
+              type="text"
+              value={cpfNaNota}
+              onChange={(e) => setCpfNaNota(mascaraCpfCnpj(e.target.value))}
+              placeholder="CPF/CNPJ na nota (opc.)"
+              className="flex-1 min-w-[135px] px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-semibold outline-none focus:border-sky-500"
+            />
+          </div>
+
+          {dividirPessoas > 1 && formaPagamento !== 'fiado' && (
+            <div className="px-2.5 py-1.5 rounded-lg bg-sky-50 border border-sky-200 text-xs font-extrabold text-sky-900 flex items-center justify-between">
+              <span>Valor por pessoa ({dividirPessoas}x):</span>
+              <span>{formatarMoeda(total / dividirPessoas)}</span>
             </div>
           )}
 

@@ -1,9 +1,60 @@
 import React, { useMemo, useState } from 'react';
-import { Check, PackagePlus, Plus, Search, Trash2, X } from 'lucide-react';
+import { Check, FileCode2, PackagePlus, Plus, Search, Trash2, X } from 'lucide-react';
 import { ItemEstoque } from '../types';
 import { EntradaReposicaoEstoque } from '../lib/localDatabase';
 import { formatarMoeda } from '../utils/formatters';
 import { useVoltarHierarquico } from '../hooks/useVoltarHierarquico';
+
+export interface ItemXmlNfeExtraido {
+  codigo: string;
+  ean: string;
+  nome: string;
+  quantidade: number;
+  valorUnitario: number;
+}
+
+export interface ResultadoXmlNfe {
+  fornecedor: string;
+  numeroNota: string;
+  itens: ItemXmlNfeExtraido[];
+}
+
+function extrairTagXml(bloco: string, tag: string): string {
+  const re = new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`, 'i');
+  const m = bloco.match(re);
+  return m ? m[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').trim() : '';
+}
+
+export function parseXmlNfeReposicao(xmlTexto: string): ResultadoXmlNfe {
+  const texto = String(xmlTexto || '');
+  const emitBloco = extrairTagXml(texto, 'emit');
+  const ideBloco = extrairTagXml(texto, 'ide');
+  const fornecedor = extrairTagXml(emitBloco || texto, 'xNome');
+  const numeroNota = extrairTagXml(ideBloco || texto, 'nNF');
+
+  const itens: ItemXmlNfeExtraido[] = [];
+  const detRegex = /<det\b[^>]*>([\s\S]*?)<\/det>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = detRegex.exec(texto)) !== null) {
+    const prodBloco = extrairTagXml(match[1], 'prod') || match[1];
+    const codigo = extrairTagXml(prodBloco, 'cProd');
+    const ean = extrairTagXml(prodBloco, 'cEAN');
+    const nome = extrairTagXml(prodBloco, 'xProd');
+    const qCom = parseFloat(extrairTagXml(prodBloco, 'qCom').replace(',', '.')) || 0;
+    const vUnCom = parseFloat(extrairTagXml(prodBloco, 'vUnCom').replace(',', '.')) || 0;
+    if (nome && qCom > 0) {
+      itens.push({
+        codigo,
+        ean: ean && ean !== 'SEM GTIN' ? ean : '',
+        nome,
+        quantidade: qCom,
+        valorUnitario: Number(vUnCom.toFixed(2)),
+      });
+    }
+  }
+
+  return { fornecedor, numeroNota, itens };
+}
 
 interface ReposicaoEstoqueModalProps {
   visivel: boolean;
@@ -28,6 +79,7 @@ export const ReposicaoEstoqueModal: React.FC<ReposicaoEstoqueModalProps> = ({
   const [busca, setBusca] = useState('');
   const [fornecedorGeral, setFornecedorGeral] = useState('');
   const [linhas, setLinhas] = useState<LinhaReposicao[]>([]);
+  const [avisoXml, setAvisoXml] = useState('');
 
   useVoltarHierarquico(visivel, onFechar);
 
@@ -63,6 +115,7 @@ export const ReposicaoEstoqueModal: React.FC<ReposicaoEstoqueModalProps> = ({
   };
 
   const carregarItensCriticos = () => {
+    setAvisoXml('');
     const criticos = estoque.filter(
       (e) => e.ativo !== false && !e.estoqueIlimitado && e.quantidade <= e.estoqueMinimo
     );
@@ -74,6 +127,83 @@ export const ReposicaoEstoqueModal: React.FC<ReposicaoEstoqueModalProps> = ({
         novoPrecoVenda: item.precoVenda,
       }))
     );
+  };
+
+  const handleImportarXmlNfe = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const conteudo = await file.text();
+      const parsed = parseXmlNfeReposicao(conteudo);
+      if (parsed.itens.length === 0) {
+        setAvisoXml('Nenhum item de produto encontrado neste XML de NF-e.');
+        return;
+      }
+      if (parsed.fornecedor) {
+        setFornecedorGeral(parsed.fornecedor);
+      }
+
+      const fisicos = estoque.filter((it) => it.ativo !== false && !it.estoqueIlimitado);
+      const novasLinhas: LinhaReposicao[] = [];
+      const naoEncontrados: string[] = [];
+
+      for (const xi of parsed.itens) {
+        const codAlvo = (xi.ean || xi.codigo || '').trim().toLowerCase();
+        const nomeAlvo = xi.nome.trim().toLowerCase();
+        const encontrado =
+          fisicos.find(
+            (it) =>
+              codAlvo &&
+              (it.codigo.toLowerCase() === codAlvo ||
+                (xi.codigo && it.codigo.toLowerCase() === xi.codigo.toLowerCase()))
+          ) ||
+          fisicos.find(
+            (it) =>
+              it.nome.toLowerCase().includes(nomeAlvo.slice(0, 14)) ||
+              nomeAlvo.includes(it.nome.toLowerCase().slice(0, 14))
+          );
+
+        if (encontrado) {
+          const existente = novasLinhas.find((l) => l.item.id === encontrado.id);
+          if (existente) {
+            existente.qtdAdicionar += xi.quantidade;
+          } else {
+            novasLinhas.push({
+              item: encontrado,
+              qtdAdicionar: xi.quantidade,
+              novoCusto: xi.valorUnitario > 0 ? xi.valorUnitario : encontrado.precoCusto,
+              novoPrecoVenda: encontrado.precoVenda,
+            });
+          }
+        } else {
+          naoEncontrados.push(`${xi.nome} (${xi.quantidade}x)`);
+        }
+      }
+
+      if (novasLinhas.length > 0) {
+        setLinhas((prev) => {
+          const mapa = new Map<string, LinhaReposicao>();
+          for (const l of prev) mapa.set(l.item.id, l);
+          for (const nl of novasLinhas) mapa.set(nl.item.id, nl);
+          return Array.from(mapa.values());
+        });
+      }
+
+      setAvisoXml(
+        `NF-e ${parsed.numeroNota ? `#${parsed.numeroNota}` : ''} lida: ${
+          novasLinhas.length
+        } item(ns) vinculados ao estoque.${
+          naoEncontrados.length > 0
+            ? ` Não cadastrados ainda (${naoEncontrados.length}): ${naoEncontrados
+                .slice(0, 3)
+                .join(', ')}${naoEncontrados.length > 3 ? '...' : ''}`
+            : ''
+        }`
+      );
+    } catch {
+      setAvisoXml('Não foi possível ler este arquivo XML.');
+    }
   };
 
   const totalInvestimento = linhas.reduce((acc, l) => acc + l.qtdAdicionar * l.novoCusto, 0);
@@ -122,9 +252,28 @@ export const ReposicaoEstoqueModal: React.FC<ReposicaoEstoqueModalProps> = ({
               >
                 + Puxar Baixos
               </button>
+              <label
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-sky-100 hover:bg-sky-200 border border-sky-300 text-sky-900 text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                title="Importar peças e custos de um arquivo XML de NF-e do fornecedor"
+              >
+                <FileCode2 size={14} />
+                <span>XML NF-e</span>
+                <input
+                  type="file"
+                  accept=".xml,text/xml,application/xml"
+                  onChange={handleImportarXmlNfe}
+                  className="hidden"
+                />
+              </label>
             </div>
           </div>
         </div>
+
+        {avisoXml && (
+          <div className="p-2.5 rounded-xl bg-sky-50 border border-sky-200 text-sky-950 text-xs font-bold">
+            {avisoXml}
+          </div>
+        )}
 
         {/* Lista de seleção */}
         <div className="max-h-40 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-200 bg-slate-50">

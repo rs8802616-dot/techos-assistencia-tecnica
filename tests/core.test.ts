@@ -62,6 +62,7 @@ import {
   classificarFaixaAbandono,
   montarMensagemAntiAbandonoWhatsApp,
 } from '../src/components/CentralAntiAbandonoModal.tsx';
+import { parseXmlNfeReposicao } from '../src/components/ReposicaoEstoqueModal.tsx';
 import { montarMembroDaSessao } from '../src/lib/authClient.ts';
 import {
   calcularTamanhoImagemKB,
@@ -1342,4 +1343,51 @@ test('Diferenciais: Calculadora de Risco, Central Anti-Abandono (Art. 1.275), Et
   assert.ok(imprimirCode.includes('etiqueta_bancada'));
   assert.ok(manualCode.includes('Manual Interativo'));
   assert.ok(manualCode.includes('termoBusca'));
+});
+
+test('PIX QR Code no Cupom/PDV, Dividir Conta, Config Fiscal NFC-e e Importador XML NF-e', () => {
+  const xmlExemplo = `
+    <nfeProc><NFe><infNFe>
+      <ide><nNF>4589</nNF></ide>
+      <emit><xNome>Distribuidora TechParts Ltda</xNome></emit>
+      <det nItem="1">
+        <prod>
+          <cProd>TEL-A54</cProd>
+          <cEAN>7891234567890</cEAN>
+          <xProd>Tela Samsung A54 OLED</xProd>
+          <qCom>5.0000</qCom>
+          <vUnCom>195.50</vUnCom>
+        </prod>
+      </det>
+    </infNFe></NFe></nfeProc>
+  `;
+  const resXml = parseXmlNfeReposicao(xmlExemplo);
+  assert.equal(resXml.fornecedor, 'Distribuidora TechParts Ltda');
+  assert.equal(resXml.numeroNota, '4589');
+  assert.equal(resXml.itens.length, 1);
+  assert.equal(resXml.itens[0].ean, '7891234567890');
+  assert.equal(resXml.itens[0].quantidade, 5);
+  assert.equal(resXml.itens[0].valorUnitario, 195.5);
+
+  const raiz = path.resolve(import.meta.dirname, '..');
+  const cupomCode = fs.readFileSync(
+    path.join(raiz, 'src', 'components', 'CupomVendaModal.tsx'),
+    'utf8'
+  );
+  const pdvCode = fs.readFileSync(
+    path.join(raiz, 'src', 'components', 'CaixaPdvLateralPanel.tsx'),
+    'utf8'
+  );
+  const cfgCode = fs.readFileSync(
+    path.join(raiz, 'src', 'components', 'ConfiguracoesModal.tsx'),
+    'utf8'
+  );
+
+  assert.ok(cupomCode.includes('PAGUE COM PIX QR CODE'));
+  assert.ok(cupomCode.includes('onAbrirConfigPix'));
+  assert.ok(cupomCode.includes('Enviar no WhatsApp'));
+  assert.ok(pdvCode.includes('dividirPessoas'));
+  assert.ok(pdvCode.includes('cpfNaNota'));
+  assert.ok(cfgCode.includes("aba === 'fiscal'"));
+  assert.ok(cfgCode.includes('Habilitar Módulo Fiscal NFC-e'));
 });

@@ -11,6 +11,7 @@ interface PixQrCodeBoxProps {
   txid?: string;
   tamanhoQr?: number;
   compacto?: boolean;
+  onAbrirConfigPix?: () => void;
 }
 
 export const PixQrCodeBox: React.FC<PixQrCodeBoxProps> = ({
@@ -21,6 +22,7 @@ export const PixQrCodeBox: React.FC<PixQrCodeBoxProps> = ({
   txid = '***',
   tamanhoQr = 148,
   compacto = false,
+  onAbrirConfigPix,
 }) => {
   const [copiado, setCopiado] = useState(false);
 
@@ -46,8 +48,20 @@ export const PixQrCodeBox: React.FC<PixQrCodeBoxProps> = ({
 
   if (!chavePix?.trim()) {
     return (
-      <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium">
-        Configure sua <b>Chave PIX</b> em Configurações para gerar o QR Code automático aqui.
+      <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium space-y-2">
+        <div>
+          Configure sua <b>Chave PIX</b> em <b>Configurações → Dados, Logo &amp; PIX</b> para
+          gerar o QR Code automático aqui.
+        </div>
+        {onAbrirConfigPix && (
+          <button
+            type="button"
+            onClick={onAbrirConfigPix}
+            className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-extrabold cursor-pointer"
+          >
+            ⚙️ Configurar Chave PIX Agora
+          </button>
+        )}
       </div>
     );
   }

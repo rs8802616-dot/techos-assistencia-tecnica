@@ -32,9 +32,11 @@ import {
 } from 'lucide-react';
 import {
   CATEGORIAS_ASSISTENCIA,
+  CONFIG_FISCAL_PADRAO,
   Cliente,
   CompraFiado,
   ConfigAssistencia,
+  ConfigFiscalAssistencia,
   DespesaOperacional,
   FormaPagamento,
   ItemCarrinho,
@@ -132,7 +134,7 @@ import { AbaCentralRelatorios, CentralRelatoriosModal } from './components/Centr
 import { GraficosAnaliseModal } from './components/GraficosAnaliseModal';
 import { EtiquetasModal } from './components/EtiquetasModal';
 import { CentroNotificacoesModal } from './components/CentroNotificacoesModal';
-import { ConfiguracoesModal } from './components/ConfiguracoesModal';
+import { AbaConfigModal, ConfiguracoesModal } from './components/ConfiguracoesModal';
 import { TelaLoginModal } from './components/TelaLoginModal';
 import { TelaLoginGate } from './components/TelaLoginGate';
 import { PainelProgramadorView } from './components/PainelProgramadorView';
@@ -377,6 +379,18 @@ export default function App() {
   const [modalAntiAbandonoVisivel, setModalAntiAbandonoVisivel] = useState(false);
   const [modalCalculadoraPrecoVisivel, setModalCalculadoraPrecoVisivel] = useState(false);
   const [modalConfigVisivel, setModalConfigVisivel] = useState(false);
+  const [abaConfigInicial, setAbaConfigInicial] = useState<AbaConfigModal>('loja');
+  const [configFiscal, setConfigFiscal] = useState<ConfigFiscalAssistencia>(() => ({
+    ...CONFIG_FISCAL_PADRAO,
+    ...lerJsonStorage<Partial<ConfigFiscalAssistencia>>(
+      'assistencia_tec_v1_config_fiscal',
+      CONFIG_FISCAL_PADRAO
+    ),
+  }));
+
+  useEffect(() => {
+    salvarJsonStorage('assistencia_tec_v1_config_fiscal', configFiscal);
+  }, [configFiscal]);
   const [modalLoginVisivel, setModalLoginVisivel] = useState(false);
   const [modalManualVisivel, setModalManualVisivel] = useState(false);
 
@@ -1450,6 +1464,7 @@ export default function App() {
     desconto: number;
     valorRecebido?: number;
     troco?: number;
+    cpfNaNota?: string;
   }): boolean => {
     if (carrinho.length === 0) return false;
     if (dados.formaPagamento === 'fiado' && !dados.clienteId) {
@@ -1503,6 +1518,7 @@ export default function App() {
       formaPagamento: dados.formaPagamento,
       valorRecebido: dados.valorRecebido,
       troco: dados.troco,
+      cpfNaNota: dados.cpfNaNota,
       status: 'concluida',
     };
 
@@ -2747,6 +2763,14 @@ export default function App() {
                     onLimparCarrinho={() => setCarrinho([])}
                     onAbrirCaixa={() => setModalCaixaVisivel(true)}
                     onAbrirCadastroCliente={() => setAbaPrincipal('clientes')}
+                    onAbrirConfigPix={
+                      podeConfigurar
+                        ? () => {
+                            setAbaConfigInicial('fiscal');
+                            setModalConfigVisivel(true);
+                          }
+                        : undefined
+                    }
                     onFinalizarVenda={handleFinalizarVendaBalcao}
                   />
                 </div>
@@ -3094,6 +3118,15 @@ export default function App() {
                   setModalCarrinhoMobile(false);
                   setAbaPrincipal('clientes');
                 }}
+                onAbrirConfigPix={
+                  podeConfigurar
+                    ? () => {
+                        setModalCarrinhoMobile(false);
+                        setAbaConfigInicial('fiscal');
+                        setModalConfigVisivel(true);
+                      }
+                    : undefined
+                }
                 onFinalizarVenda={handleFinalizarVendaBalcao}
               />
             </div>
@@ -3212,8 +3245,27 @@ export default function App() {
         visivel={Boolean(cupomVendaAtual)}
         venda={cupomVendaAtual?.venda || null}
         config={config}
+        configFiscal={configFiscal}
         telefoneCliente={cupomVendaAtual?.telefone}
         onFechar={() => setCupomVendaAtual(null)}
+        onAbrirConfigPix={
+          podeConfigurar
+            ? () => {
+                setCupomVendaAtual(null);
+                setAbaConfigInicial('fiscal');
+                setModalConfigVisivel(true);
+              }
+            : undefined
+        }
+        onAbrirConfigFiscal={
+          podeConfigurar
+            ? () => {
+                setCupomVendaAtual(null);
+                setAbaConfigInicial('fiscal');
+                setModalConfigVisivel(true);
+              }
+            : undefined
+        }
       />
 
       <CentralRelatoriosModal
@@ -3306,13 +3358,22 @@ export default function App() {
 
       <ConfiguracoesModal
         visivel={podeConfigurar && modalConfigVisivel}
+        abaInicial={abaConfigInicial}
         config={config}
+        configFiscal={configFiscal}
         equipe={equipe}
         sessaoNuvem={sessaoNuvem}
-        onFechar={() => setModalConfigVisivel(false)}
+        onFechar={() => {
+          setModalConfigVisivel(false);
+          setAbaConfigInicial('loja');
+        }}
         onSalvarConfig={(nova) => {
           setConfig(nova);
           mostrarToast('Configurações atualizadas.');
+        }}
+        onSalvarConfigFiscal={(novaFiscal) => {
+          setConfigFiscal(novaFiscal);
+          mostrarToast('Configurações de Pagamentos & Fiscal salvas.');
         }}
         onSalvarEquipe={(nova) => {
           setEquipe(nova);

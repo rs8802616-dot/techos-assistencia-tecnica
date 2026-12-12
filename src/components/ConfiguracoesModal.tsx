@@ -21,9 +21,11 @@ import {
 } from 'lucide-react';
 import {
   CATALOGO_PERMISSOES_ASSISTENCIA,
+  CONFIG_FISCAL_PADRAO,
   CargoEquipe,
   ChavePermissaoConfiguravelLoja,
   ConfigAssistencia,
+  ConfigFiscalAssistencia,
   MembroEquipe,
   PERMISSOES_ATENDENTE_PADRAO,
   PERMISSOES_DONO_PADRAO,
@@ -55,14 +57,20 @@ import { comprimirImagemLocal, PERFIL_LOGO_LOJA } from '../lib/imageCompressor';
 import { obterEstatisticasImagensCache } from '../lib/imageIndexedDB';
 import { mascaraCpfCnpj, mascaraTelefone } from '../lib/mascaras';
 import { useVoltarHierarquico } from '../hooks/useVoltarHierarquico';
+import { PixQrCodeBox } from './PixQrCodeBox';
+
+export type AbaConfigModal = 'loja' | 'fiscal' | 'termos' | 'equipe' | 'seguranca';
 
 interface ConfiguracoesModalProps {
   visivel: boolean;
+  abaInicial?: AbaConfigModal;
   config: ConfigAssistencia;
+  configFiscal?: ConfigFiscalAssistencia;
   equipe: MembroEquipe[];
   sessaoNuvem?: SessaoServidor | null;
   onFechar: () => void;
   onSalvarConfig: (nova: ConfigAssistencia) => void;
+  onSalvarConfigFiscal?: (nova: ConfigFiscalAssistencia) => void;
   onSalvarEquipe: (novaEquipe: MembroEquipe[]) => void;
   onSessaoNuvemAtualizada?: (nova: SessaoServidor) => void;
   onLimparParaUsoLimpo: () => Promise<void>;
@@ -91,17 +99,21 @@ function IndicadorForca({ senha }: { senha: string }) {
 
 export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
   visivel,
+  abaInicial = 'loja',
   config,
+  configFiscal = CONFIG_FISCAL_PADRAO,
   equipe,
   sessaoNuvem = null,
   onFechar,
   onSalvarConfig,
+  onSalvarConfigFiscal,
   onSalvarEquipe,
   onSessaoNuvemAtualizada,
   onLimparParaUsoLimpo,
 }) => {
-  const [aba, setAba] = useState<'loja' | 'termos' | 'equipe' | 'seguranca'>('loja');
+  const [aba, setAba] = useState<AbaConfigModal>(abaInicial);
   const [formConfig, setFormConfig] = useState<ConfigAssistencia>(config);
+  const [formFiscal, setFormFiscal] = useState<ConfigFiscalAssistencia>(configFiscal);
   const [avisoSalvo, setAvisoSalvo] = useState('');
 
   // Form Equipe
@@ -187,7 +199,9 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
 
   React.useEffect(() => {
     if (!visivel) return;
+    setAba(abaInicial || 'loja');
     setFormConfig(config);
+    setFormFiscal({ ...CONFIG_FISCAL_PADRAO, ...configFiscal });
     setAvisoSalvo('');
     setErroCredNuvem('');
     setSucessoCredNuvem('');
@@ -262,7 +276,7 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
         ativo = false;
       };
     }
-  }, [visivel, config, equipe, sessaoNuvem?.lojaId]);
+  }, [visivel, abaInicial, config, configFiscal, equipe, sessaoNuvem?.lojaId]);
 
   React.useEffect(() => {
     if (!visivel || aba !== 'seguranca' || !sessaoNuvem?.lojaId) return;
@@ -500,6 +514,7 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
         <div className="flex flex-wrap gap-2 bg-white border border-slate-200 rounded-xl p-2.5">
           {[
             { id: 'loja' as const, label: '🏪 Dados, Logo & PIX' },
+            { id: 'fiscal' as const, label: '💳 Pagamentos & Fiscal (NFC-e)' },
             { id: 'termos' as const, label: '🛡️ Garantia & Termos da OS' },
             { id: 'equipe' as const, label: `👥 Equipe & Comissão (${equipe.length})` },
             { id: 'seguranca' as const, label: '🛡️ Segurança & Sessões' },
@@ -661,6 +676,327 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
             </div>
             <button type="submit" className="btn-salvar px-6">
               Salvar Configurações
+            </button>
+          </form>
+        )}
+
+        {aba === 'fiscal' && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              onSalvarConfig(formConfig);
+              onSalvarConfigFiscal?.(formFiscal);
+              setAvisoSalvo('Configurações de PIX, Maquininha e NFC-e salvas!');
+              setTimeout(() => setAvisoSalvo(''), 2500);
+            }}
+            className="space-y-4"
+          >
+            {/* Card 1: Chave PIX da Loja & Teste ao Vivo */}
+            <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-black text-slate-900">
+                    1. Chave PIX da Loja (QR Code Automático no PDV, OS e Comprovante)
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Gera o QR Code padrão Banco Central 100% offline na hora da cobrança.
+                  </p>
+                </div>
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-extrabold ${
+                    formConfig.chavePix.trim()
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-amber-100 text-amber-900'
+                  }`}
+                >
+                  {formConfig.chavePix.trim() ? '✓ Chave Ativa' : 'Não Configurada'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+                <div className="md:col-span-7 space-y-2">
+                  <div>
+                    <label className="rotulo-campo">Chave PIX (CPF, CNPJ, Celular, E-mail ou Aleatória)</label>
+                    <input
+                      className="input-modal font-mono font-bold"
+                      value={formConfig.chavePix}
+                      onChange={(e) => setFormConfig({ ...formConfig, chavePix: e.target.value })}
+                      placeholder="Ex.: 11999990000 ou seuemail@loja.com"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="rotulo-campo">Nome Recebedor</label>
+                      <input
+                        className="input-modal"
+                        value={formConfig.nome}
+                        onChange={(e) => setFormConfig({ ...formConfig, nome: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label className="rotulo-campo">Cidade</label>
+                      <input
+                        className="input-modal"
+                        value={formConfig.cidade}
+                        onChange={(e) => setFormConfig({ ...formConfig, cidade: e.target.value })}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="md:col-span-5">
+                  <PixQrCodeBox
+                    chavePix={formConfig.chavePix}
+                    nomeRecebedor={formConfig.nome}
+                    cidadeRecebedor={formConfig.cidade}
+                    valor={10}
+                    tamanhoQr={110}
+                    compacto
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Card 2: Configuração Fiscal (NFC-e / NF-e) */}
+            <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-black text-slate-900">
+                    2. Configuração Fiscal (NFC-e / Cupom Fiscal Eletrônico)
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Dados tributários para emissão de NFC-e, série, CSC e NCM/CFOP padrão de peças
+                    e acessórios.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-sky-50 border border-sky-200 text-xs font-extrabold text-sky-900 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={formFiscal.habilitado}
+                    onChange={(e) =>
+                      setFormFiscal({ ...formFiscal, habilitado: e.target.checked })
+                    }
+                    className="accent-sky-600"
+                  />
+                  <span>Habilitar Módulo Fiscal NFC-e</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="rotulo-campo">Ambiente SEFAZ</label>
+                  <select
+                    className="input-modal font-bold"
+                    value={formFiscal.ambiente}
+                    onChange={(e) =>
+                      setFormFiscal({
+                        ...formFiscal,
+                        ambiente: e.target.value as 'homologacao' | 'producao',
+                      })
+                    }
+                  >
+                    <option value="homologacao">Homologação (Testes)</option>
+                    <option value="producao">Produção (Validade Jurídica)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="rotulo-campo">Regime Tributário</label>
+                  <select
+                    className="input-modal"
+                    value={formFiscal.regimeTributario}
+                    onChange={(e) =>
+                      setFormFiscal({
+                        ...formFiscal,
+                        regimeTributario: e.target.value as '1' | '2' | '3' | '4',
+                      })
+                    }
+                  >
+                    <option value="1">1 - Simples Nacional</option>
+                    <option value="4">4 - MEI</option>
+                    <option value="2">2 - Simples Nacional (Excesso)</option>
+                    <option value="3">3 - Regime Normal</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="rotulo-campo">Inscrição Estadual (IE)</label>
+                  <input
+                    className="input-modal"
+                    value={formFiscal.inscricaoEstadual}
+                    onChange={(e) =>
+                      setFormFiscal({ ...formFiscal, inscricaoEstadual: e.target.value })
+                    }
+                    placeholder="Isento ou número IE"
+                  />
+                </div>
+                <div>
+                  <label className="rotulo-campo">Razão Social</label>
+                  <input
+                    className="input-modal"
+                    value={formFiscal.razaoSocial || formConfig.nome}
+                    onChange={(e) => setFormFiscal({ ...formFiscal, razaoSocial: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="rotulo-campo">UF / Estado</label>
+                  <input
+                    className="input-modal uppercase"
+                    maxLength={2}
+                    value={formFiscal.uf}
+                    onChange={(e) =>
+                      setFormFiscal({ ...formFiscal, uf: e.target.value.toUpperCase() })
+                    }
+                    placeholder="SP"
+                  />
+                </div>
+                <div>
+                  <label className="rotulo-campo">Código Município IBGE</label>
+                  <input
+                    className="input-modal font-mono"
+                    value={formFiscal.codigoMunicipioIbge}
+                    onChange={(e) =>
+                      setFormFiscal({ ...formFiscal, codigoMunicipioIbge: e.target.value })
+                    }
+                    placeholder="Ex.: 3550308"
+                  />
+                </div>
+                <div>
+                  <label className="rotulo-campo">Série NFC-e</label>
+                  <input
+                    type="number"
+                    min={1}
+                    className="input-modal font-bold"
+                    value={formFiscal.serieNfce}
+                    onChange={(e) =>
+                      setFormFiscal({
+                        ...formFiscal,
+                        serieNfce: Math.max(1, Number(e.target.value) || 1),
+                      })
+                    }
+                  />
+                </div>
+                <div>
+                  <label className="rotulo-campo">Próximo Nº NFC-e</label>
+                  <input
+                    type="number"
+                    min={1}
+                    className="input-modal font-bold"
+                    value={formFiscal.proximoNumeroNfce}
+                    onChange={(e) =>
+                      setFormFiscal({
+                        ...formFiscal,
+                        proximoNumeroNfce: Math.max(1, Number(e.target.value) || 1),
+                      })
+                    }
+                  />
+                </div>
+                <div>
+                  <label className="rotulo-campo">ID Token CSC</label>
+                  <input
+                    className="input-modal font-mono"
+                    value={formFiscal.idCsc}
+                    onChange={(e) => setFormFiscal({ ...formFiscal, idCsc: e.target.value })}
+                    placeholder="000001"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="rotulo-campo">Código CSC (Token SEFAZ)</label>
+                  <input
+                    type="password"
+                    className="input-modal font-mono"
+                    value={formFiscal.codigoCsc}
+                    onChange={(e) => setFormFiscal({ ...formFiscal, codigoCsc: e.target.value })}
+                    placeholder="Cole aqui o código CSC gerado na SEFAZ do seu estado"
+                  />
+                </div>
+                <div>
+                  <label className="rotulo-campo">NCM Padrão (Peças/Acess.)</label>
+                  <input
+                    className="input-modal font-mono"
+                    value={formFiscal.ncmPadrao}
+                    onChange={(e) => setFormFiscal({ ...formFiscal, ncmPadrao: e.target.value })}
+                    placeholder="85177900"
+                  />
+                </div>
+                <div>
+                  <label className="rotulo-campo">CFOP Padrão</label>
+                  <input
+                    className="input-modal font-mono"
+                    value={formFiscal.cfopPadrao}
+                    onChange={(e) => setFormFiscal({ ...formFiscal, cfopPadrao: e.target.value })}
+                    placeholder="5102"
+                  />
+                </div>
+                <div>
+                  <label className="rotulo-campo">CSOSN Padrão</label>
+                  <input
+                    className="input-modal font-mono"
+                    value={formFiscal.csosnPadrao}
+                    onChange={(e) => setFormFiscal({ ...formFiscal, csosnPadrao: e.target.value })}
+                    placeholder="102"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Card 3: Taxas de Maquininha de Cartão */}
+            <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5">
+              <div className="text-sm font-black text-slate-900">
+                3. Taxas Padrão da Maquininha de Cartão (%)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="rotulo-campo">Crédito à Vista (%)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    className="input-modal"
+                    value={formFiscal.taxaCreditoPct}
+                    onChange={(e) =>
+                      setFormFiscal({
+                        ...formFiscal,
+                        taxaCreditoPct: Math.max(0, Number(e.target.value) || 0),
+                      })
+                    }
+                  />
+                </div>
+                <div>
+                  <label className="rotulo-campo">Débito (%)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    className="input-modal"
+                    value={formFiscal.taxaDebitoPct}
+                    onChange={(e) =>
+                      setFormFiscal({
+                        ...formFiscal,
+                        taxaDebitoPct: Math.max(0, Number(e.target.value) || 0),
+                      })
+                    }
+                  />
+                </div>
+                <div>
+                  <label className="rotulo-campo">PIX Maquininha (%)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    className="input-modal"
+                    value={formFiscal.taxaPixOnlinePct}
+                    onChange={(e) =>
+                      setFormFiscal({
+                        ...formFiscal,
+                        taxaPixOnlinePct: Math.max(0, Number(e.target.value) || 0),
+                      })
+                    }
+                  />
+                </div>
+              </div>
+            </div>
+
+            <button type="submit" className="btn-salvar px-6">
+              Salvar Pagamentos &amp; Fiscal
             </button>
           </form>
         )}
