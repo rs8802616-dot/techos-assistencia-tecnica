@@ -1053,6 +1053,8 @@ export default async function handler(req, res) {
     const sessao = lerSessaoCookie(req, segredoSessao);
     let precisaSetup = false;
     let bootstrapDoc = null;
+    let modulosLiberadosLoja = null;
+    let limiteUsuariosLoja = 0;
     let sessaoValida = Boolean(sessao);
     let sessaoEncerrada = false;
     let motivoEncerramento = '';
@@ -1085,6 +1087,9 @@ export default async function handler(req, res) {
 
       const sessaoMesmaLoja =
         sessao && (isSessaoMaster(sessao) || !sessao.lojaId || sanitizarChaveLockout(sessao.lojaId) === lojaId);
+
+      modulosLiberadosLoja = authLoja.loja?.modulosLiberados || null;
+      limiteUsuariosLoja = Number(authLoja.loja?.limiteUsuarios || 0) || 0;
 
       const [boot, checkSessao] = await Promise.all([
         lerDocFirestore(sa, accessToken, 'config_sistema', `bootstrap_${lojaId}`, 4500),
@@ -1139,6 +1144,8 @@ export default async function handler(req, res) {
         ? sanitizarPermissoesOperadorServidor(bootstrapDoc?.lojaPermissoes, 'loja')
         : undefined,
       permissoesEquipe: ehAdminSessao ? bootstrapDoc?.permissoesEquipe || null : undefined,
+      modulosLiberados: modulosLiberadosLoja,
+      limiteUsuarios: limiteUsuariosLoja,
       databaseId: dbId,
       sessao: sessaoComPerms ? resumirSessaoPublica(sessaoComPerms) : null,
     });

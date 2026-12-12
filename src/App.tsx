@@ -252,6 +252,7 @@ export default function App() {
   const [lojaUsuarioRevogado, setLojaUsuarioRevogado] = useState<string | null>(null);
   const [lojaNaoEncontrada, setLojaNaoEncontrada] = useState<boolean>(false);
   const [lojaBloqueada, setLojaBloqueada] = useState<boolean>(false);
+  const [modulosPlanoLoja, setModulosPlanoLoja] = useState<Record<string, boolean> | null>(null);
   const hidratandoNuvemRef = useRef<boolean>(false);
 
   const [configPixOnline, setConfigPixOnline] = useState<ConfigPixOnline | null>(() =>
@@ -336,26 +337,38 @@ export default function App() {
     };
   }, [sessaoNuvem, equipe, membroAtivoId]);
 
-  const podeAbrirOs = Boolean(membroAtivo?.permissoes?.abrir_os);
-  const podeGerenciarOrcamentos = Boolean(membroAtivo?.permissoes?.gerenciar_orcamentos);
-  const podeGerenciarGarantias = Boolean(membroAtivo?.permissoes?.gerenciar_garantias);
-  const podeVenderBalcao = Boolean(membroAtivo?.permissoes?.vender_balcao);
-  const podeGestaoCaixa = Boolean(membroAtivo?.permissoes?.gestao_caixa);
+  const moduloPlanoAtivo = (chave: string) =>
+    !modulosPlanoLoja || modulosPlanoLoja[chave] !== false;
+
+  const podeAbrirOs = Boolean(membroAtivo?.permissoes?.abrir_os) && moduloPlanoAtivo('os');
+  const podeGerenciarOrcamentos =
+    Boolean(membroAtivo?.permissoes?.gerenciar_orcamentos) && moduloPlanoAtivo('orcamentos');
+  const podeGerenciarGarantias =
+    Boolean(membroAtivo?.permissoes?.gerenciar_garantias) && moduloPlanoAtivo('garantias');
+  const podeVenderBalcao = Boolean(membroAtivo?.permissoes?.vender_balcao) && moduloPlanoAtivo('pdv');
+  const podeGestaoCaixa = Boolean(membroAtivo?.permissoes?.gestao_caixa) && moduloPlanoAtivo('caixa');
   const podeReimprimir = Boolean(membroAtivo?.permissoes?.reimprimir_comprovante);
-  const podeGerenciarEstoque = Boolean(membroAtivo?.permissoes?.gerenciar_estoque);
+  const podeGerenciarEstoque =
+    Boolean(membroAtivo?.permissoes?.gerenciar_estoque) && moduloPlanoAtivo('estoque');
   const podeReporEstoque = Boolean(
-    membroAtivo?.permissoes?.repor_estoque || membroAtivo?.permissoes?.gerenciar_estoque
+    (membroAtivo?.permissoes?.repor_estoque || membroAtivo?.permissoes?.gerenciar_estoque) &&
+      moduloPlanoAtivo('estoque')
   );
-  const podeExcluirEstoque = Boolean(membroAtivo?.permissoes?.excluir_estoque);
-  const podeImprimirEtiquetas = Boolean(membroAtivo?.permissoes?.imprimir_etiquetas);
-  const podeGerenciarClientes = Boolean(membroAtivo?.permissoes?.gerenciar_clientes);
+  const podeExcluirEstoque =
+    Boolean(membroAtivo?.permissoes?.excluir_estoque) && moduloPlanoAtivo('estoque');
+  const podeImprimirEtiquetas =
+    Boolean(membroAtivo?.permissoes?.imprimir_etiquetas) && moduloPlanoAtivo('etiquetas');
+  const podeGerenciarClientes =
+    Boolean(membroAtivo?.permissoes?.gerenciar_clientes) && moduloPlanoAtivo('clientes');
   const podeVerCustoLucro = Boolean(
     membroAtivo?.permissoes?.ver_custo_lucro || membroAtivo?.permissoes?.ver_relatorios
   );
   const podeGerenciarDespesas = Boolean(
-    membroAtivo?.permissoes?.gerenciar_despesas || membroAtivo?.permissoes?.ver_relatorios
+    (membroAtivo?.permissoes?.gerenciar_despesas || membroAtivo?.permissoes?.ver_relatorios) &&
+      moduloPlanoAtivo('despesas')
   );
-  const podeVerFinanceiro = Boolean(membroAtivo?.permissoes?.ver_relatorios);
+  const podeVerFinanceiro =
+    Boolean(membroAtivo?.permissoes?.ver_relatorios) && moduloPlanoAtivo('relatorios');
   const podeConfigurar = Boolean(membroAtivo?.permissoes?.configuracoes);
   const ehAdminAtivo = podeConfigurar;
   const sessaoLiberada = servidorAuthConfigurado
@@ -645,6 +658,7 @@ export default function App() {
       setServidorAuthConfigurado(Boolean(res.servidorConfigurado));
       setLojaNaoEncontrada(Boolean(res.lojaNaoEncontrada));
       setLojaBloqueada(Boolean(res.lojaBloqueada));
+      setModulosPlanoLoja(res.modulosLiberados || null);
       setLojaSenhaRevogada(Boolean(res.lojaSenhaRevogada));
       setLojaUsuarioRevogado(res.lojaUsuarioRevogado || null);
       if (res.autenticado && res.sessao) {

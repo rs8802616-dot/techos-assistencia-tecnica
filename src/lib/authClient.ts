@@ -66,6 +66,8 @@ export interface RespostaAuthServidor {
   usuarioRevogado?: string | null;
   sessaoEncerrada?: boolean;
   motivoEncerramento?: string;
+  modulosLiberados?: Record<string, boolean> | null;
+  limiteUsuarios?: number;
   adminUsuario?: string | null;
   lojaUsuario?: string | null;
   lojaNome?: string | null;
@@ -578,6 +580,7 @@ export async function sincronizarSessaoFirebase(
   motivoEncerramento?: string;
   lojaNaoEncontrada?: boolean;
   lojaBloqueada?: boolean;
+  modulosLiberados?: Record<string, boolean> | null;
   sessao: SessaoServidor | null;
 }> {
   const st = await consultarStatusAuth(lojaId);
@@ -606,6 +609,7 @@ export async function sincronizarSessaoFirebase(
         lojaSenhaRevogada: Boolean(st.lojaSenhaRevogada),
         lojaUsuarioRevogado: st.lojaUsuarioRevogado || null,
         sessaoEncerrada: false,
+        modulosLiberados: st.modulosLiberados || null,
         sessao: ren.sessao,
       };
     }
@@ -636,6 +640,7 @@ export async function sincronizarSessaoFirebase(
     motivoEncerramento: st.motivoEncerramento,
     lojaNaoEncontrada: Boolean(st.lojaNaoEncontrada),
     lojaBloqueada: Boolean(st.lojaBloqueada),
+    modulosLiberados: st.modulosLiberados || null,
     sessao: null,
   };
 }
