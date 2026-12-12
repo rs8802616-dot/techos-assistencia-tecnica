@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Copy, FileText, MessageCircle, Printer, QrCode, X } from 'lucide-react';
-import { ConfigAssistencia, ConfigFiscalAssistencia, Venda } from '../types';
+import { Check, Copy, ExternalLink, FileText, Loader2, MessageCircle, Printer, QrCode, RefreshCw, X, XCircle } from 'lucide-react';
+import { ConfigAssistencia, ConfigFiscalAssistencia, ItemEstoque, NfceRegistro, Venda } from '../types';
 import {
   formatarMoeda,
   formatarNumeroOs,
@@ -12,16 +12,25 @@ import { imprimirCupomTermico } from '../utils/impressaoTermica';
 import { gerarPayloadPix, gerarQrCodeSvgDataUrl } from '../utils/pixUtils';
 import { PixQrCodeBox } from './PixQrCodeBox';
 import { useVoltarHierarquico } from '../hooks/useVoltarHierarquico';
+import {
+  cancelarNfceVenda,
+  consultarNfceVenda,
+  emitirNfceVenda,
+  validarProntidaoFiscal,
+} from '../lib/focusNfeService';
 
 interface CupomVendaModalProps {
   visivel: boolean;
   venda: Venda | null;
   config: ConfigAssistencia;
   configFiscal?: ConfigFiscalAssistencia;
+  estoque?: ItemEstoque[];
+  lojaId?: string;
   telefoneCliente?: string;
   onFechar: () => void;
   onAbrirConfigPix?: () => void;
   onAbrirConfigFiscal?: () => void;
+  onAtualizarVendaNfce?: (vendaId: string, nfce: NfceRegistro, proximoNumeroFiscal?: number) => void;
 }
 
 export const CupomVendaModal: React.FC<CupomVendaModalProps> = ({
@@ -29,13 +38,22 @@ export const CupomVendaModal: React.FC<CupomVendaModalProps> = ({
   venda,
   config,
   configFiscal,
+  estoque = [],
+  lojaId = 'loja-matriz',
   telefoneCliente,
   onFechar,
   onAbrirConfigPix,
   onAbrirConfigFiscal,
+  onAtualizarVendaNfce,
 }) => {
   const [larguraBobina, setLarguraBobina] = useState<'80mm' | '58mm'>('80mm');
   const [copiadoTexto, setCopiadoTexto] = useState(false);
+  const [emitindoNfce, setEmitindoNfce] = useState(false);
+  const [consultandoNfce, setConsultandoNfce] = useState(false);
+  const [cancelandoNfce, setCancelandoNfce] = useState(false);
+  const [justificativaCancelamento, setJustificativaCancelamento] = useState('');
+  const [mostrarFormCancelamento, setMostrarFormCancelamento] = useState(false);
+  const [feedbackNfce, setFeedbackNfce] = useState<{ tipo: 'ok' | 'erro'; texto: string } | null>(null);
 
   useVoltarHierarquico(visivel && Boolean(venda), onFechar);
 
@@ -218,37 +236,259 @@ export const CupomVendaModal: React.FC<CupomVendaModalProps> = ({
         )}
 
         {/* Bloco NFC-e / Fiscal */}
-        <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2">
-            <FileText size={15} className="text-sky-600 shrink-0" />
-            <div>
-              <div className="font-extrabold text-slate-900">
-                NFC-e / Nota Fiscal{' '}
-                {configFiscal?.habilitado ? (
-                  <span className="text-emerald-700">
-                    ({configFiscal.ambiente === 'producao' ? 'Produção' : 'Homologação'})
-                  </span>
-                ) : (
-                  <span className="text-slate-500">(Não configurada)</span>
-                )}
-              </div>
-              <div className="text-[11px] text-slate-500">
-                {configFiscal?.habilitado
-                  ? `Série ${configFiscal.serieNfce || 1} • Próx. Nº ${configFiscal.proximoNumeroNfce || 1}${
-                      venda.cpfNaNota ? ` • Doc: ${venda.cpfNaNota}` : ''
-                    }`
-                  : 'Configure CNPJ, IE e CSC em Configurações → Pagamentos & Fiscal.'}
+        <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <FileText size={15} className="text-sky-600 shrink-0" />
+              <div>
+                <div className="font-extrabold text-slate-900">
+                  NFC-e / Nota Fiscal{' '}
+                  {configFiscal?.habilitado ? (
+                    <span className="text-emerald-700">
+                      ({configFiscal.provedorFiscal === 'nuvem_fiscal' ? 'Nuvem Fiscal' : 'Focus NFe'} •{' '}
+                      {configFiscal.ambiente === 'producao' ? 'Produção' : 'Homologação'})
+                    </span>
+                  ) : (
+                    <span className="text-slate-500">(Não configurada)</span>
+                  )}
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  {venda.nfce?.status === 'autorizado'
+                    ? `Autorizada${venda.nfce.numero ? ` • Nº ${venda.nfce.numero}` : ''}${venda.nfce.serie ? ` Série ${venda.nfce.serie}` : ''}`
+                    : venda.nfce?.status === 'processando_autorizacao'
+                      ? `Processando na SEFAZ${venda.nfce.ref ? ` (${venda.nfce.ref})` : ''}`
+                      : venda.nfce?.status === 'cancelado'
+                        ? 'NFC-e Cancelada na SEFAZ'
+                        : venda.nfce?.status === 'erro_autorizacao'
+                          ? `Rejeitada: ${venda.nfce.mensagemSefaz || 'Verifique os dados fiscais'}`
+                          : configFiscal?.habilitado
+                            ? `Série ${configFiscal.serieNfce || 1} • Próx. Nº ${configFiscal.proximoNumeroNfce || 1}${
+                                venda.cpfNaNota ? ` • Doc: ${venda.cpfNaNota}` : ''
+                              }`
+                            : 'Configure CNPJ, IE, Token/Credenciais e CSC em Configurações → Pagamentos & Fiscal.'}
+                </div>
               </div>
             </div>
+            {onAbrirConfigFiscal && (
+              <button
+                type="button"
+                onClick={onAbrirConfigFiscal}
+                className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-[11px] font-bold cursor-pointer"
+              >
+                {configFiscal?.habilitado ? 'Config. Fiscal' : 'Configurar NFC-e'}
+              </button>
+            )}
           </div>
-          {onAbrirConfigFiscal && (
-            <button
-              type="button"
-              onClick={onAbrirConfigFiscal}
-              className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-[11px] font-bold cursor-pointer"
+
+          {configFiscal?.habilitado && (
+            <div className="flex flex-wrap items-center gap-2">
+              {(!venda.nfce || venda.nfce.status === 'erro_autorizacao') && (
+                <button
+                  type="button"
+                  disabled={emitindoNfce}
+                  onClick={async () => {
+                    const prontidao = validarProntidaoFiscal(config, configFiscal);
+                    if (!prontidao.pronto) {
+                      setFeedbackNfce({
+                        tipo: 'erro',
+                        texto: `Pendências fiscais: ${prontidao.pendencias.join(', ')}`,
+                      });
+                      return;
+                    }
+                    setEmitindoNfce(true);
+                    setFeedbackNfce(null);
+                    try {
+                      const resp = await emitirNfceVenda(
+                        venda,
+                        config,
+                        configFiscal,
+                        estoque,
+                        lojaId,
+                        venda.cpfNaNota
+                      );
+                      if (resp.sucesso && resp.ref) {
+                        const registro: NfceRegistro = {
+                          ref: resp.ref,
+                          ambiente: resp.ambiente || configFiscal.ambiente || 'homologacao',
+                          status: resp.status || 'processando_autorizacao',
+                          numero: resp.numero,
+                          serie: resp.serie,
+                          chave: resp.chave,
+                          danfeUrl: resp.danfeUrl,
+                          xmlUrl: resp.xmlUrl,
+                          qrcodeUrl: resp.qrcodeUrl,
+                          mensagemSefaz: resp.mensagemSefaz || resp.mensagem,
+                          emitidoEm: new Date().toISOString(),
+                        };
+                        onAtualizarVendaNfce?.(
+                          venda.id,
+                          registro,
+                          resp.status === 'autorizado' ? (configFiscal.proximoNumeroNfce || 1) + 1 : undefined
+                        );
+                        setFeedbackNfce({
+                          tipo: 'ok',
+                          texto:
+                            resp.status === 'autorizado'
+                              ? 'NFC-e autorizada pela SEFAZ!'
+                              : resp.mensagemSefaz || 'NFC-e enviada para processamento na SEFAZ.',
+                        });
+                      } else {
+                        setFeedbackNfce({
+                          tipo: 'erro',
+                          texto: resp.erro || resp.mensagemSefaz || 'Falha ao emitir NFC-e.',
+                        });
+                      }
+                    } finally {
+                      setEmitindoNfce(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white font-extrabold text-[11px] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {emitindoNfce ? <Loader2 size={13} className="animate-spin" /> : <FileText size={13} />}
+                  <span>{emitindoNfce ? 'Emitindo...' : venda.nfce?.status === 'erro_autorizacao' ? 'Reenviar NFC-e' : 'Emitir NFC-e'}</span>
+                </button>
+              )}
+
+              {venda.nfce?.ref && (venda.nfce.status === 'processando_autorizacao' || venda.nfce.status === 'autorizado') && (
+                <button
+                  type="button"
+                  disabled={consultandoNfce}
+                  onClick={async () => {
+                    if (!venda.nfce?.ref) return;
+                    setConsultandoNfce(true);
+                    setFeedbackNfce(null);
+                    try {
+                      const resp = await consultarNfceVenda(venda.nfce.ref, configFiscal, lojaId);
+                      if (resp.sucesso) {
+                        const atualizado: NfceRegistro = {
+                          ...venda.nfce,
+                          status: resp.status || venda.nfce.status,
+                          numero: resp.numero || venda.nfce.numero,
+                          serie: resp.serie || venda.nfce.serie,
+                          chave: resp.chave || venda.nfce.chave,
+                          danfeUrl: resp.danfeUrl || venda.nfce.danfeUrl,
+                          xmlUrl: resp.xmlUrl || venda.nfce.xmlUrl,
+                          qrcodeUrl: resp.qrcodeUrl || venda.nfce.qrcodeUrl,
+                          mensagemSefaz: resp.mensagemSefaz || resp.mensagem || venda.nfce.mensagemSefaz,
+                        };
+                        onAtualizarVendaNfce?.(venda.id, atualizado);
+                        setFeedbackNfce({
+                          tipo: 'ok',
+                          texto: `Status atualizado: ${atualizado.status}${atualizado.mensagemSefaz ? ` — ${atualizado.mensagemSefaz}` : ''}`,
+                        });
+                      } else {
+                        setFeedbackNfce({
+                          tipo: 'erro',
+                          texto: resp.erro || 'Não foi possível consultar a NFC-e.',
+                        });
+                      }
+                    } finally {
+                      setConsultandoNfce(false);
+                    }
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw size={12} className={consultandoNfce ? 'animate-spin' : ''} />
+                  <span>Atualizar Status</span>
+                </button>
+              )}
+
+              {venda.nfce?.danfeUrl && (
+                <a
+                  href={venda.nfce.danfeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] inline-flex items-center gap-1 no-underline"
+                >
+                  <ExternalLink size={12} />
+                  <span>Abrir DANFE</span>
+                </a>
+              )}
+
+              {venda.nfce?.status === 'autorizado' && venda.nfce?.ref && (
+                <button
+                  type="button"
+                  onClick={() => setMostrarFormCancelamento((v) => !v)}
+                  className="px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 hover:bg-rose-100 text-rose-700 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <XCircle size={12} />
+                  <span>Cancelar NFC-e</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {mostrarFormCancelamento && venda.nfce?.ref && configFiscal && (
+            <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 space-y-2">
+              <label className="block text-[11px] font-bold text-rose-800">
+                Justificativa do cancelamento (mínimo 15 caracteres):
+              </label>
+              <input
+                type="text"
+                value={justificativaCancelamento}
+                onChange={(e) => setJustificativaCancelamento(e.target.value)}
+                placeholder="Ex.: Erro de digitação no valor ou desistência do cliente"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-rose-300 bg-white text-slate-900 text-xs"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMostrarFormCancelamento(false)}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-slate-700 text-[11px] font-bold cursor-pointer"
+                >
+                  Voltar
+                </button>
+                <button
+                  type="button"
+                  disabled={cancelandoNfce || justificativaCancelamento.trim().length < 15}
+                  onClick={async () => {
+                    if (!venda.nfce?.ref) return;
+                    setCancelandoNfce(true);
+                    setFeedbackNfce(null);
+                    try {
+                      const resp = await cancelarNfceVenda(
+                        venda.nfce.ref,
+                        justificativaCancelamento.trim(),
+                        configFiscal,
+                        lojaId
+                      );
+                      if (resp.sucesso) {
+                        onAtualizarVendaNfce?.(venda.id, {
+                          ...venda.nfce,
+                          status: 'cancelado',
+                          mensagemSefaz: resp.mensagemSefaz || 'Cancelada',
+                        });
+                        setMostrarFormCancelamento(false);
+                        setJustificativaCancelamento('');
+                        setFeedbackNfce({ tipo: 'ok', texto: 'NFC-e cancelada com sucesso!' });
+                      } else {
+                        setFeedbackNfce({
+                          tipo: 'erro',
+                          texto: resp.erro || 'Não foi possível cancelar a NFC-e.',
+                        });
+                      }
+                    } finally {
+                      setCancelandoNfce(false);
+                    }
+                  }}
+                  className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-[11px] font-extrabold cursor-pointer"
+                >
+                  {cancelandoNfce ? 'Cancelando...' : 'Confirmar Cancelamento'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {feedbackNfce && (
+            <div
+              className={`p-2 rounded-lg text-[11px] font-bold ${
+                feedbackNfce.tipo === 'ok'
+                  ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border border-rose-200 text-rose-800'
+              }`}
             >
-              {configFiscal?.habilitado ? 'Config. Fiscal' : 'Configurar NFC-e'}
-            </button>
+              {feedbackNfce.texto}
+            </div>
           )}
         </div>
 

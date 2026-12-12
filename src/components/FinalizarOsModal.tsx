@@ -4,6 +4,11 @@ import { Cliente, ConfigAssistencia, FormaPagamento, OrdemServico } from '../typ
 import { formatarMoeda, formatarNumeroOs } from '../utils/formatters';
 import { adicionarDiasIso, formatarDataIsoParaBr, obterDataLocalISO } from '../lib/dateUtils';
 import { PixQrCodeBox } from './PixQrCodeBox';
+import { CobrancaPixOnlineBox } from './CobrancaPixOnlineBox';
+import { CobrancaMaquininhaBox } from './CobrancaMaquininhaBox';
+import { ConfigPixOnline, isPixOnlinePronto } from '../lib/pixOnlineClient';
+import { ConfigMaquininha, isMaquininhaPronta, suportaFormaNaMaquininha } from '../lib/maquininhaClient';
+import { ConfigDisplayPix } from '../lib/displayPixClient';
 import { AssinaturaCanvas } from './AssinaturaCanvas';
 import { useVoltarHierarquico } from '../hooks/useVoltarHierarquico';
 
@@ -13,6 +18,10 @@ interface FinalizarOsModalProps {
   config: ConfigAssistencia;
   cliente?: Cliente | null;
   sessaoCaixaAberta: boolean;
+  lojaId?: string;
+  configPixOnline?: ConfigPixOnline | null;
+  configMaquininha?: ConfigMaquininha | null;
+  configDisplayPix?: ConfigDisplayPix | null;
   onAbrirCaixa: () => void;
   onFechar: () => void;
   onConfirmarFinalizacao: (dados: {
@@ -33,6 +42,10 @@ export const FinalizarOsModal: React.FC<FinalizarOsModalProps> = ({
   config,
   cliente,
   sessaoCaixaAberta,
+  lojaId,
+  configPixOnline,
+  configMaquininha,
+  configDisplayPix,
   onAbrirCaixa,
   onFechar,
   onConfirmarFinalizacao,
@@ -181,15 +194,49 @@ export const FinalizarOsModal: React.FC<FinalizarOsModalProps> = ({
         </div>
 
         {formaPagamento === 'pix' && valorCobrar > 0 && (
-          <PixQrCodeBox
-            chavePix={config.chavePix}
-            nomeRecebedor={config.nome}
-            cidadeRecebedor={config.cidade}
-            valor={valorCobrar}
-            txid={`OS${os.numero}`}
-            compacto
-          />
+          isPixOnlinePronto(configPixOnline) ? (
+            <CobrancaPixOnlineBox
+              lojaId={lojaId}
+              configPixOnline={configPixOnline}
+              valor={valorCobrar}
+              descricao={`OS #${os.numero} - ${os.clienteNome}`}
+              origem="comanda"
+              compacto
+              displayHabilitado={Boolean(configDisplayPix?.ativo)}
+              usarNuvemDisplay={Boolean(configDisplayPix?.ativo && configDisplayPix?.displayToken)}
+              nomeDisplay={configDisplayPix?.nomeExibicao || config.nome}
+              onPagamentoAprovado={() => {
+                handleConfirmar(true);
+              }}
+            />
+          ) : (
+            <PixQrCodeBox
+              chavePix={config.chavePix}
+              nomeRecebedor={config.nome}
+              cidadeRecebedor={config.cidade}
+              valor={valorCobrar}
+              txid={`OS${os.numero}`}
+              compacto
+            />
+          )
         )}
+
+        {isMaquininhaPronta(configMaquininha) &&
+          suportaFormaNaMaquininha(configMaquininha, formaPagamento) &&
+          valorCobrar > 0 && (
+            <CobrancaMaquininhaBox
+              lojaId={lojaId}
+              configMaquininha={configMaquininha}
+              formaPagamento={formaPagamento}
+              valor={valorCobrar}
+              descricao={`OS #${os.numero} - ${os.clienteNome}`}
+              referenciaExterna={`OS${os.numero}`}
+              compacto
+              onPagamentoAprovado={() => {
+                handleConfirmar(true);
+              }}
+            />
+          )}
 
         {formaPagamento === 'dinheiro' && (
           <div className="grid grid-cols-2 gap-3 bg-emerald-50 border border-emerald-200 rounded-xl p-3">

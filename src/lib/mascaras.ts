@@ -35,3 +35,10 @@ export function mascaraCpfCnpj(valor: string): string {
   if (!d) return '';
   return d.length <= 11 ? mascaraCpf(d) : mascaraCnpj(d);
 }
+
+export function mascaraCep(valor: string): string {
+  const d = apenasNumeros(valor).slice(0, 8);
+  if (!d) return '';
+  if (d.length <= 5) return d;
+  return `${d.slice(0, 5)}-${d.slice(5, 8)}`;
+}

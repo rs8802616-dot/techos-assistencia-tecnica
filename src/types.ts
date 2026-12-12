@@ -322,12 +322,36 @@ export interface ConfigAssistencia {
   proximoNumeroOrcamento?: number;
 }
 
+export interface NfceRegistro {
+  ref: string;
+  status: 'processando_autorizacao' | 'autorizado' | 'erro_autorizacao' | 'cancelado';
+  ambiente: 'homologacao' | 'producao';
+  numero?: string;
+  serie?: string;
+  chave?: string;
+  danfeUrl?: string;
+  xmlUrl?: string;
+  qrcodeUrl?: string;
+  mensagemSefaz?: string;
+  emitidoEm?: string;
+}
+
 export interface ConfigFiscalAssistencia {
   habilitado: boolean;
+  provedorFiscal?: 'focus_nfe' | 'nuvem_fiscal';
   ambiente: 'homologacao' | 'producao';
+  tokenFocusNfe?: string;
+  nuvemFiscalClientId?: string;
+  nuvemFiscalClientSecret?: string;
   razaoSocial: string;
+  nomeFantasia?: string;
   inscricaoEstadual: string;
   regimeTributario: '1' | '2' | '3' | '4';
+  cep?: string;
+  logradouro?: string;
+  numero?: string;
+  bairro?: string;
+  municipio?: string;
   uf: string;
   codigoMunicipioIbge: string;
   serieNfce: number;
@@ -337,6 +361,8 @@ export interface ConfigFiscalAssistencia {
   ncmPadrao: string;
   cfopPadrao: string;
   csosnPadrao: string;
+  unidadePadrao?: string;
+  certificadoA1ConfiguradoNaFocus?: boolean;
   emitirAutomaticoNoPdv: boolean;
   taxaCreditoPct: number;
   taxaDebitoPct: number;
@@ -345,10 +371,20 @@ export interface ConfigFiscalAssistencia {
 
 export const CONFIG_FISCAL_PADRAO: ConfigFiscalAssistencia = {
   habilitado: false,
+  provedorFiscal: 'focus_nfe',
   ambiente: 'homologacao',
+  tokenFocusNfe: '',
+  nuvemFiscalClientId: '',
+  nuvemFiscalClientSecret: '',
   razaoSocial: '',
+  nomeFantasia: '',
   inscricaoEstadual: '',
   regimeTributario: '1',
+  cep: '',
+  logradouro: '',
+  numero: '',
+  bairro: '',
+  municipio: '',
   uf: 'SP',
   codigoMunicipioIbge: '',
   serieNfce: 1,
@@ -358,6 +394,8 @@ export const CONFIG_FISCAL_PADRAO: ConfigFiscalAssistencia = {
   ncmPadrao: '85177900',
   cfopPadrao: '5102',
   csosnPadrao: '102',
+  unidadePadrao: 'UN',
+  certificadoA1ConfiguradoNaFocus: false,
   emitirAutomaticoNoPdv: false,
   taxaCreditoPct: 3.49,
   taxaDebitoPct: 1.49,
@@ -691,6 +729,7 @@ export interface Venda {
   valorRecebido?: number;
   troco?: number;
   cpfNaNota?: string;
+  nfce?: NfceRegistro;
   status: 'concluida' | 'estornada';
   dataEstorno?: string;
   operadorEstornoNome?: string;

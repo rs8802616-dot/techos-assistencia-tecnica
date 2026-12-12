@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Activity,
+  CreditCard,
   Crown,
   Eye,
   EyeOff,
@@ -8,6 +9,7 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  Monitor,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -18,6 +20,7 @@ import {
   Trash2,
   Unlock,
   Users,
+  Zap,
 } from 'lucide-react';
 import {
   CATALOGO_PERMISSOES_ASSISTENCIA,
@@ -55,9 +58,13 @@ import {
 import { obterDataLocalISO } from '../lib/dateUtils';
 import { comprimirImagemLocal, PERFIL_LOGO_LOJA } from '../lib/imageCompressor';
 import { obterEstatisticasImagensCache } from '../lib/imageIndexedDB';
-import { mascaraCpfCnpj, mascaraTelefone } from '../lib/mascaras';
+import { mascaraCep, mascaraCpfCnpj, mascaraTelefone } from '../lib/mascaras';
 import { useVoltarHierarquico } from '../hooks/useVoltarHierarquico';
 import { PixQrCodeBox } from './PixQrCodeBox';
+import { testarConexaoFiscal, validarProntidaoFiscal } from '../lib/focusNfeService';
+import { ConfigPixOnline, descreverProvedorPixOnline, isPixOnlinePronto } from '../lib/pixOnlineClient';
+import { ConfigMaquininha, descreverProvedorMaquininha, isMaquininhaPronta } from '../lib/maquininhaClient';
+import { ConfigDisplayPix } from '../lib/displayPixClient';
 
 export type AbaConfigModal = 'loja' | 'fiscal' | 'termos' | 'equipe' | 'seguranca';
 
@@ -66,11 +73,17 @@ interface ConfiguracoesModalProps {
   abaInicial?: AbaConfigModal;
   config: ConfigAssistencia;
   configFiscal?: ConfigFiscalAssistencia;
+  configPixOnline?: ConfigPixOnline | null;
+  configMaquininha?: ConfigMaquininha | null;
+  configDisplayPix?: ConfigDisplayPix | null;
   equipe: MembroEquipe[];
   sessaoNuvem?: SessaoServidor | null;
   onFechar: () => void;
   onSalvarConfig: (nova: ConfigAssistencia) => void;
   onSalvarConfigFiscal?: (nova: ConfigFiscalAssistencia) => void;
+  onAbrirConfigPixOnline?: () => void;
+  onAbrirConfigMaquininha?: () => void;
+  onAbrirConfigDisplayPix?: () => void;
   onSalvarEquipe: (novaEquipe: MembroEquipe[]) => void;
   onSessaoNuvemAtualizada?: (nova: SessaoServidor) => void;
   onLimparParaUsoLimpo: () => Promise<void>;
@@ -102,11 +115,17 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
   abaInicial = 'loja',
   config,
   configFiscal = CONFIG_FISCAL_PADRAO,
+  configPixOnline = null,
+  configMaquininha = null,
+  configDisplayPix = null,
   equipe,
   sessaoNuvem = null,
   onFechar,
   onSalvarConfig,
   onSalvarConfigFiscal,
+  onAbrirConfigPixOnline,
+  onAbrirConfigMaquininha,
+  onAbrirConfigDisplayPix,
   onSalvarEquipe,
   onSessaoNuvemAtualizada,
   onLimparParaUsoLimpo,
@@ -115,6 +134,8 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
   const [formConfig, setFormConfig] = useState<ConfigAssistencia>(config);
   const [formFiscal, setFormFiscal] = useState<ConfigFiscalAssistencia>(configFiscal);
   const [avisoSalvo, setAvisoSalvo] = useState('');
+  const [testandoFiscal, setTestandoFiscal] = useState(false);
+  const [resTesteFiscal, setResTesteFiscal] = useState<{ tipo: 'ok' | 'aviso' | 'erro'; texto: string } | null>(null);
 
   // Form Equipe
   const [novoNome, setNovoNome] = useState('');
@@ -757,16 +778,16 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
               </div>
             </div>
 
-            {/* Card 2: Configuração Fiscal (NFC-e / NF-e) */}
+            {/* Card 2: Configuração Fiscal (NFC-e — Focus NFe & Nuvem Fiscal) */}
             <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-black text-slate-900">
-                    2. Configuração Fiscal (NFC-e / Cupom Fiscal Eletrônico)
+                    2. Configuração Fiscal (NFC-e — Focus NFe &amp; Nuvem Fiscal)
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Dados tributários para emissão de NFC-e, série, CSC e NCM/CFOP padrão de peças
-                    e acessórios.
+                    Emita NFC-e usando Focus NFe ou Nuvem Fiscal com certificado digital A1, CSC e
+                    endereço fiscal completo.
                   </p>
                 </div>
                 <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-sky-50 border border-sky-200 text-xs font-extrabold text-sky-900 cursor-pointer">
@@ -783,6 +804,22 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="rotulo-campo">Provedor Fiscal</label>
+                  <select
+                    className="input-modal font-bold"
+                    value={formFiscal.provedorFiscal || 'focus_nfe'}
+                    onChange={(e) =>
+                      setFormFiscal({
+                        ...formFiscal,
+                        provedorFiscal: e.target.value as 'focus_nfe' | 'nuvem_fiscal',
+                      })
+                    }
+                  >
+                    <option value="focus_nfe">Focus NFe (API v2)</option>
+                    <option value="nuvem_fiscal">Nuvem Fiscal (OAuth2)</option>
+                  </select>
+                </div>
                 <div>
                   <label className="rotulo-campo">Ambiente SEFAZ</label>
                   <select
@@ -817,6 +854,48 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
                     <option value="3">3 - Regime Normal</option>
                   </select>
                 </div>
+
+                {(formFiscal.provedorFiscal || 'focus_nfe') === 'nuvem_fiscal' ? (
+                  <>
+                    <div>
+                      <label className="rotulo-campo">Client ID (Nuvem Fiscal)</label>
+                      <input
+                        className="input-modal font-mono"
+                        value={formFiscal.nuvemFiscalClientId || ''}
+                        onChange={(e) =>
+                          setFormFiscal({ ...formFiscal, nuvemFiscalClientId: e.target.value })
+                        }
+                        placeholder="Client ID OAuth2"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="rotulo-campo">Client Secret (Nuvem Fiscal)</label>
+                      <input
+                        type="password"
+                        className="input-modal font-mono"
+                        value={formFiscal.nuvemFiscalClientSecret || ''}
+                        onChange={(e) =>
+                          setFormFiscal({ ...formFiscal, nuvemFiscalClientSecret: e.target.value })
+                        }
+                        placeholder="Client Secret OAuth2"
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <div className="sm:col-span-3">
+                    <label className="rotulo-campo">Token da API Focus NFe</label>
+                    <input
+                      type="password"
+                      className="input-modal font-mono"
+                      value={formFiscal.tokenFocusNfe || ''}
+                      onChange={(e) =>
+                        setFormFiscal({ ...formFiscal, tokenFocusNfe: e.target.value })
+                      }
+                      placeholder="Cole aqui o Token da Focus NFe (Homologação ou Produção)"
+                    />
+                  </div>
+                )}
+
                 <div>
                   <label className="rotulo-campo">Inscrição Estadual (IE)</label>
                   <input
@@ -834,6 +913,51 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
                     className="input-modal"
                     value={formFiscal.razaoSocial || formConfig.nome}
                     onChange={(e) => setFormFiscal({ ...formFiscal, razaoSocial: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="rotulo-campo">CEP</label>
+                  <input
+                    className="input-modal"
+                    value={formFiscal.cep || ''}
+                    onChange={(e) =>
+                      setFormFiscal({ ...formFiscal, cep: mascaraCep(e.target.value) })
+                    }
+                    placeholder="00000-000"
+                  />
+                </div>
+                <div>
+                  <label className="rotulo-campo">Logradouro / Rua</label>
+                  <input
+                    className="input-modal"
+                    value={formFiscal.logradouro || formConfig.endereco}
+                    onChange={(e) => setFormFiscal({ ...formFiscal, logradouro: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="rotulo-campo">Número</label>
+                  <input
+                    className="input-modal"
+                    value={formFiscal.numero || ''}
+                    onChange={(e) => setFormFiscal({ ...formFiscal, numero: e.target.value })}
+                    placeholder="100 ou S/N"
+                  />
+                </div>
+                <div>
+                  <label className="rotulo-campo">Bairro</label>
+                  <input
+                    className="input-modal"
+                    value={formFiscal.bairro || ''}
+                    onChange={(e) => setFormFiscal({ ...formFiscal, bairro: e.target.value })}
+                    placeholder="Centro"
+                  />
+                </div>
+                <div>
+                  <label className="rotulo-campo">Município</label>
+                  <input
+                    className="input-modal"
+                    value={formFiscal.municipio || formConfig.cidade}
+                    onChange={(e) => setFormFiscal({ ...formFiscal, municipio: e.target.value })}
                   />
                 </div>
                 <div>
@@ -935,6 +1059,133 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
                     placeholder="102"
                   />
                 </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                <div className="text-[11px] text-slate-600">
+                  {(() => {
+                    const pr = validarProntidaoFiscal(formConfig, formFiscal);
+                    return pr.pronto
+                      ? '✅ Tudo pronto para emitir NFC-e na SEFAZ!'
+                      : `Pendências: ${pr.pendencias.join(' • ')}`;
+                  })()}
+                </div>
+                <button
+                  type="button"
+                  disabled={testandoFiscal}
+                  onClick={async () => {
+                    setTestandoFiscal(true);
+                    setResTesteFiscal(null);
+                    try {
+                      const res = await testarConexaoFiscal(
+                        formConfig.cnpjOuCpf,
+                        formFiscal,
+                        sessaoNuvem?.lojaId
+                      );
+                      if (res.sucesso && res.aviso) {
+                        setResTesteFiscal({ tipo: 'aviso', texto: res.aviso });
+                      } else if (res.sucesso) {
+                        setResTesteFiscal({
+                          tipo: 'ok',
+                          texto: res.mensagem || 'Conexão validada com sucesso na API Fiscal!',
+                        });
+                      } else {
+                        setResTesteFiscal({
+                          tipo: 'erro',
+                          texto: res.erro || 'Não foi possível validar as credenciais fiscais.',
+                        });
+                      }
+                    } finally {
+                      setTestandoFiscal(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  {testandoFiscal ? 'Testando...' : '🔍 Testar Conexão Focus / Nuvem Fiscal'}
+                </button>
+              </div>
+
+              {resTesteFiscal && (
+                <div
+                  className={`p-2.5 rounded-xl text-xs font-bold border ${
+                    resTesteFiscal.tipo === 'ok'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : resTesteFiscal.tipo === 'aviso'
+                        ? 'bg-amber-50 border-amber-200 text-amber-900'
+                        : 'bg-rose-50 border-rose-200 text-rose-800'
+                  }`}
+                >
+                  {resTesteFiscal.texto}
+                </div>
+              )}
+            </div>
+
+            {/* Card 3: Integrações em Tempo Real (PIX Automático, Maquininha Point/Stone & Display ESP32) */}
+            <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5">
+              <div className="text-sm font-black text-slate-900">
+                3. Integrações em Tempo Real (PIX Automático, Maquininha &amp; Display CYD)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => onAbrirConfigPixOnline?.()}
+                  className="p-3 rounded-xl border border-teal-200 bg-teal-50/70 hover:bg-teal-100/70 text-left cursor-pointer space-y-1"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-black text-teal-950">
+                      <Zap size={14} className="text-teal-700" />
+                      <span>PIX Automático (Banco)</span>
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-white text-teal-900 border border-teal-200">
+                      {isPixOnlinePronto(configPixOnline)
+                        ? descreverProvedorPixOnline(configPixOnline?.provedor)
+                        : 'Configurar'}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-teal-900/80">
+                    Mercado Pago, Woovi, Asaas ou PagBank com QR Code dinâmico e baixa automática.
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onAbrirConfigMaquininha?.()}
+                  className="p-3 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/70 text-left cursor-pointer space-y-1"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-black text-indigo-950">
+                      <CreditCard size={14} className="text-indigo-700" />
+                      <span>Maquininha (Point/Stone)</span>
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-white text-indigo-900 border border-indigo-200">
+                      {isMaquininhaPronta(configMaquininha)
+                        ? descreverProvedorMaquininha(configMaquininha?.provedor || 'mercadopago_point')
+                        : 'Configurar'}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-indigo-900/80">
+                    Envia Crédito, Débito e QR PIX direto para Mercado Pago Point ou Stone Connect.
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onAbrirConfigDisplayPix?.()}
+                  className="p-3 rounded-xl border border-amber-200 bg-amber-50/70 hover:bg-amber-100/70 text-left cursor-pointer space-y-1"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-black text-amber-950">
+                      <Monitor size={14} className="text-amber-700" />
+                      <span>Display PIX (ESP32 CYD)</span>
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-white text-amber-900 border border-amber-200">
+                      {configDisplayPix?.ativo ? 'Ativo' : 'Configurar'}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-amber-900/80">
+                    Tela externa Wi-Fi ou USB no balcão exibindo o QR Code PIX ao cliente.
+                  </div>
+                </button>
               </div>
             </div>
 

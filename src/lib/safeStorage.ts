@@ -59,6 +59,16 @@ export function removerChaveStorage(key: string): void {
   }
 }
 
+export function safeLocalStorageSet(key: string, value: string): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    window.localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function limparTodoStorageAssistencia(): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {

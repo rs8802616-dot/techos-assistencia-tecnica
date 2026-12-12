@@ -947,15 +947,13 @@ test('Auditoria de Hooks React: nenhum hook apos if (!visivel) return null nos c
   }
 });
 
-test('Auditoria de isolamento: zero referencias a outros projetos, Sentry, Gemini ou APIs de terceiros', () => {
+test('Auditoria de isolamento: zero referencias a outros projetos, Sentry ou Gemini', () => {
   const raiz = path.resolve(import.meta.dirname, '..');
   const termosProibidos = [
     '@sentry',
     '@google/genai',
     'adega-delivery-pdv',
-    'focusnfe',
     'estoque-mobile-eight',
-    'mercadopago',
   ];
 
   const arquivos: string[] = [
@@ -1390,4 +1388,38 @@ test('PIX QR Code no Cupom/PDV, Dividir Conta, Config Fiscal NFC-e e Importador 
   assert.ok(pdvCode.includes('cpfNaNota'));
   assert.ok(cfgCode.includes("aba === 'fiscal'"));
   assert.ok(cfgCode.includes('Habilitar Módulo Fiscal NFC-e'));
+});
+
+test('Ecossistema Fiscal (Focus NFe / Nuvem Fiscal), PIX Automático, Maquininha em Nuvem e Display PIX', () => {
+  const raiz = path.resolve(import.meta.dirname, '..');
+  const arquivosEsperados = [
+    'api/nfce.js',
+    'api/pix-online.js',
+    'api/maquininha.js',
+    'api/display-pix.js',
+    'src/lib/focusNfeService.ts',
+    'src/lib/pixOnlineClient.ts',
+    'src/lib/maquininhaClient.ts',
+    'src/lib/displayPixClient.ts',
+    'src/components/ConfigPixOnlineModal.tsx',
+    'src/components/ConfigMaquininhaModal.tsx',
+    'src/components/ConfigDisplayPixModal.tsx',
+    'src/components/CobrancaPixOnlineBox.tsx',
+    'src/components/CobrancaMaquininhaBox.tsx',
+  ];
+
+  for (const rel of arquivosEsperados) {
+    assert.ok(fs.existsSync(path.join(raiz, rel)), `Arquivo esperado ausente: ${rel}`);
+  }
+
+  const nfceApi = fs.readFileSync(path.join(raiz, 'api', 'nfce.js'), 'utf8');
+  assert.ok(nfceApi.includes('nuvem_fiscal') && nfceApi.includes('focus_nfe'));
+
+  const cupomCode = fs.readFileSync(
+    path.join(raiz, 'src', 'components', 'CupomVendaModal.tsx'),
+    'utf8'
+  );
+  assert.ok(cupomCode.includes('emitirNfceVenda'));
+  assert.ok(cupomCode.includes('consultarNfceVenda'));
+  assert.ok(cupomCode.includes('cancelarNfceVenda'));
 });

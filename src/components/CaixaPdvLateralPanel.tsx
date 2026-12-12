@@ -4,6 +4,11 @@ import { Cliente, ConfigAssistencia, FormaPagamento, ItemCarrinho } from '../typ
 import { formatarMoeda } from '../utils/formatters';
 import { mascaraCpfCnpj } from '../lib/mascaras';
 import { PixQrCodeBox } from './PixQrCodeBox';
+import { CobrancaPixOnlineBox } from './CobrancaPixOnlineBox';
+import { CobrancaMaquininhaBox } from './CobrancaMaquininhaBox';
+import { ConfigPixOnline, isPixOnlinePronto } from '../lib/pixOnlineClient';
+import { ConfigMaquininha, isMaquininhaPronta, suportaFormaNaMaquininha } from '../lib/maquininhaClient';
+import { ConfigDisplayPix } from '../lib/displayPixClient';
 
 interface CaixaPdvLateralPanelProps {
   carrinho: ItemCarrinho[];
@@ -11,12 +16,18 @@ interface CaixaPdvLateralPanelProps {
   clientes: Cliente[];
   sessaoCaixaAberta: boolean;
   podeDarDesconto: boolean;
+  lojaId?: string;
+  configPixOnline?: ConfigPixOnline | null;
+  configMaquininha?: ConfigMaquininha | null;
+  configDisplayPix?: ConfigDisplayPix | null;
   onAlterarQuantidade: (itemId: string, novaQtd: number) => void;
   onRemoverItem: (itemId: string) => void;
   onLimparCarrinho: () => void;
   onAbrirCaixa: () => void;
   onAbrirCadastroCliente: () => void;
   onAbrirConfigPix?: () => void;
+  onAbrirConfigPixOnline?: () => void;
+  onAbrirConfigMaquininha?: () => void;
   onFinalizarVenda: (dados: {
     formaPagamento: FormaPagamento;
     clienteId?: string;
@@ -41,12 +52,18 @@ export const CaixaPdvLateralPanel: React.FC<CaixaPdvLateralPanelProps> = ({
   clientes,
   sessaoCaixaAberta,
   podeDarDesconto,
+  lojaId,
+  configPixOnline,
+  configMaquininha,
+  configDisplayPix,
   onAlterarQuantidade,
   onRemoverItem,
   onLimparCarrinho,
   onAbrirCaixa,
   onAbrirCadastroCliente,
   onAbrirConfigPix,
+  onAbrirConfigPixOnline,
+  onAbrirConfigMaquininha,
   onFinalizarVenda,
 }) => {
   const [formaPagamento, setFormaPagamento] = useState<FormaPagamento>('pix');
@@ -321,26 +338,63 @@ export const CaixaPdvLateralPanel: React.FC<CaixaPdvLateralPanelProps> = ({
 
           {formaPagamento === 'pix' && (
             <div className="space-y-1.5">
-              <button
-                type="button"
-                onClick={() => setMostrarQrPix((v) => !v)}
-                className="w-full py-1 rounded-lg bg-teal-50 border border-teal-300 text-teal-800 text-[11px] font-bold cursor-pointer"
-              >
-                {mostrarQrPix ? 'Ocultar QR Code PIX' : 'Mostrar QR Code PIX na Tela'}
-              </button>
-              {mostrarQrPix && (
-                <PixQrCodeBox
-                  chavePix={config.chavePix}
-                  nomeRecebedor={config.nome}
-                  cidadeRecebedor={config.cidade}
+              {isPixOnlinePronto(configPixOnline) && total > 0 ? (
+                <CobrancaPixOnlineBox
+                  lojaId={lojaId}
+                  configPixOnline={configPixOnline}
                   valor={dividirPessoas > 1 ? Number((total / dividirPessoas).toFixed(2)) : total}
-                  tamanhoQr={118}
+                  descricao={`Venda Balcão ${config.nome || 'Assistência'}`}
+                  origem="pdv"
                   compacto
-                  onAbrirConfigPix={onAbrirConfigPix}
+                  displayHabilitado={Boolean(configDisplayPix?.ativo)}
+                  usarNuvemDisplay={Boolean(configDisplayPix?.ativo && configDisplayPix?.displayToken)}
+                  nomeDisplay={configDisplayPix?.nomeExibicao || config.nome}
+                  onAbrirConfigPixOnline={onAbrirConfigPixOnline}
+                  onPagamentoAprovado={() => {
+                    handleFinalizar();
+                  }}
                 />
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setMostrarQrPix((v) => !v)}
+                    className="w-full py-1 rounded-lg bg-teal-50 border border-teal-300 text-teal-800 text-[11px] font-bold cursor-pointer"
+                  >
+                    {mostrarQrPix ? 'Ocultar QR Code PIX' : 'Mostrar QR Code PIX na Tela'}
+                  </button>
+                  {mostrarQrPix && (
+                    <PixQrCodeBox
+                      chavePix={config.chavePix}
+                      nomeRecebedor={config.nome}
+                      cidadeRecebedor={config.cidade}
+                      valor={dividirPessoas > 1 ? Number((total / dividirPessoas).toFixed(2)) : total}
+                      tamanhoQr={118}
+                      compacto
+                      onAbrirConfigPix={onAbrirConfigPix}
+                    />
+                  )}
+                </>
               )}
             </div>
           )}
+
+          {isMaquininhaPronta(configMaquininha) &&
+            suportaFormaNaMaquininha(configMaquininha, formaPagamento) &&
+            total > 0 && (
+              <CobrancaMaquininhaBox
+                lojaId={lojaId}
+                configMaquininha={configMaquininha}
+                formaPagamento={formaPagamento}
+                valor={dividirPessoas > 1 ? Number((total / dividirPessoas).toFixed(2)) : total}
+                descricao={`Venda Balcão ${config.nome || 'Assistência'}`}
+                compacto
+                onAbrirConfigMaquininha={onAbrirConfigMaquininha}
+                onPagamentoAprovado={() => {
+                  handleFinalizar();
+                }}
+              />
+            )}
 
           {/* Dividir Conta & CPF na Nota */}
           <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">

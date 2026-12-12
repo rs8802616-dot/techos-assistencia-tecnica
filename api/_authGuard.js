@@ -1,10 +1,32 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { parseServiceAccountEnv } from './_serviceAccount.js';
 
+export const DEFAULT_PROJECT_ID = 'gen-lang-client-0672680374';
+export const DEFAULT_DATABASE_ID = 'ai-studio-9e85a6f9-5799-4312-8468-162bb462d926';
 export const NOME_COOKIE_SESSAO = 'techos_auth_session';
 export const DURACAO_SESSAO_SEGUNDOS = 8 * 60 * 60;
 export const NOME_COOKIE_MASTER_GATE = 'techos_master_gate';
 export const DURACAO_MASTER_GATE_SEGUNDOS = 2 * 60 * 60;
+
+let cachedWebApiKey = null;
+
+function obterFirebaseWebApiKey() {
+  const envKey = String(
+    process.env.FIREBASE_WEB_API_KEY || process.env.VITE_FIREBASE_API_KEY || ''
+  ).trim();
+  if (envKey) return envKey;
+  if (cachedWebApiKey !== null) return cachedWebApiKey;
+  try {
+    const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    cachedWebApiKey = String(cfg?.apiKey || '').trim();
+  } catch {
+    cachedWebApiKey = '';
+  }
+  return cachedWebApiKey;
+}
 
 export function extrairServiceAccountOpcional() {
   const candidatos = [
@@ -154,4 +176,57 @@ export function exigirSessaoValida(req) {
   const sa = extrairServiceAccountOpcional();
   const segredo = obterSegredoSessao(sa);
   return lerSessaoCookie(req, segredo);
+}
+
+export function verificarCookieUsuarioAuth(req) {
+  const sessao = exigirSessaoValida(req);
+  if (!sessao || !sessao.uid || !sessao.role) return null;
+  return {
+    type: 'usuario_auth',
+    uid: String(sessao.uid),
+    role: String(sessao.role),
+    is_master: Boolean(sessao.is_master || String(sessao.role).toLowerCase() === 'master'),
+    lojaId: sessao.lojaId ? String(sessao.lojaId) : 'loja-matriz',
+    operadorId: sessao.operadorId ? String(sessao.operadorId) : null,
+  };
+}
+
+export async function verificarFirebaseIdTokenBearer(req) {
+  const authHeader = String(req?.headers?.authorization || '').trim();
+  if (!authHeader.startsWith('Bearer ')) return null;
+  const idToken = authHeader.slice(7).trim();
+  if (!idToken || idToken.length < 20) return null;
+
+  const apiKey = obterFirebaseWebApiKey();
+  if (!apiKey) return null;
+
+  try {
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    const user = Array.isArray(data?.users) ? data.users[0] : null;
+    if (!user?.localId) return null;
+    let claims = {};
+    try {
+      if (user.customAttributes) claims = JSON.parse(user.customAttributes);
+    } catch {}
+    const isMasterClaim = Boolean(claims.isMaster || claims.is_master || claims.role === 'master');
+    return {
+      type: 'firebase_bearer',
+      uid: user.localId,
+      role: String(claims.role || (isMasterClaim ? 'master' : '')),
+      is_master: isMasterClaim,
+      lojaId: claims.lojaId ? String(claims.lojaId) : null,
+      operadorId: claims.operadorId ? String(claims.operadorId) : null,
+    };
+  } catch {
+    return null;
+  }
 }

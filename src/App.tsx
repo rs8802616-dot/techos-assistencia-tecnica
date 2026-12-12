@@ -145,6 +145,24 @@ import {
   calcularDiasRetencaoOs,
 } from './components/CentralAntiAbandonoModal';
 import { CalculadoraPrecoReparoModal } from './components/CalculadoraPrecoReparoModal';
+import { ConfigPixOnlineModal } from './components/ConfigPixOnlineModal';
+import { ConfigMaquininhaModal } from './components/ConfigMaquininhaModal';
+import { ConfigDisplayPixModal } from './components/ConfigDisplayPixModal';
+import {
+  ConfigPixOnline,
+  carregarConfigPixOnlineLocal,
+  obterConfigPixOnlineServidor,
+} from './lib/pixOnlineClient';
+import {
+  ConfigMaquininha,
+  carregarConfigMaquininhaLocal,
+  obterConfigMaquininhaServidor,
+} from './lib/maquininhaClient';
+import {
+  ConfigDisplayPix,
+  carregarConfigDisplayPixLocal,
+  obterConfigDisplayPixServidor,
+} from './lib/displayPixClient';
 
 type AbaPrincipal =
   | 'dashboard'
@@ -221,6 +239,43 @@ export default function App() {
   const [lojaSenhaRevogada, setLojaSenhaRevogada] = useState<boolean>(false);
   const [lojaUsuarioRevogado, setLojaUsuarioRevogado] = useState<string | null>(null);
   const hidratandoNuvemRef = useRef<boolean>(false);
+
+  const [configPixOnline, setConfigPixOnline] = useState<ConfigPixOnline | null>(() =>
+    carregarConfigPixOnlineLocal(obterLojaIdAtual())
+  );
+  const [configMaquininha, setConfigMaquininha] = useState<ConfigMaquininha | null>(() =>
+    carregarConfigMaquininhaLocal(obterLojaIdAtual())
+  );
+  const [configDisplayPix, setConfigDisplayPix] = useState<ConfigDisplayPix | null>(() =>
+    carregarConfigDisplayPixLocal(obterLojaIdAtual())
+  );
+  const [modalConfigPixOnlineAberto, setModalConfigPixOnlineAberto] = useState(false);
+  const [modalConfigMaquininhaAberto, setModalConfigMaquininhaAberto] = useState(false);
+  const [modalConfigDisplayPixAberto, setModalConfigDisplayPixAberto] = useState(false);
+
+  useEffect(() => {
+    const lojaAlvo = sessaoNuvem?.lojaId || obterLojaIdAtual();
+    if (!lojaAlvo) return;
+    let ativo = true;
+    obterConfigPixOnlineServidor(lojaAlvo)
+      .then((r) => {
+        if (ativo && r.sucesso && r.config) setConfigPixOnline(r.config);
+      })
+      .catch(() => {});
+    obterConfigMaquininhaServidor(lojaAlvo)
+      .then((r) => {
+        if (ativo && r.sucesso && r.config) setConfigMaquininha(r.config);
+      })
+      .catch(() => {});
+    obterConfigDisplayPixServidor(lojaAlvo)
+      .then((r) => {
+        if (ativo && r.sucesso && r.config) setConfigDisplayPix(r.config);
+      })
+      .catch(() => {});
+    return () => {
+      ativo = false;
+    };
+  }, [sessaoNuvem?.lojaId]);
 
   const [rotaMasterInfo] = useState(() => {
     if (typeof window === 'undefined') return { ehMasterUrl: false, token: '' };
@@ -2742,6 +2797,16 @@ export default function App() {
                     clientes={clientes}
                     sessaoCaixaAberta={Boolean(sessaoCaixaAtiva)}
                     podeDarDesconto={membroAtivo.permissoes.dar_desconto}
+                    lojaId={sessaoNuvem?.lojaId || obterLojaIdAtual()}
+                    configPixOnline={configPixOnline}
+                    configMaquininha={configMaquininha}
+                    configDisplayPix={configDisplayPix}
+                    onAbrirConfigPixOnline={
+                      podeConfigurar ? () => setModalConfigPixOnlineAberto(true) : undefined
+                    }
+                    onAbrirConfigMaquininha={
+                      podeConfigurar ? () => setModalConfigMaquininhaAberto(true) : undefined
+                    }
                     onAlterarQuantidade={(id, novaQtd) => {
                       if (novaQtd <= 0) {
                         setCarrinho((prev) => prev.filter((c) => c.id !== id));
@@ -3096,6 +3161,16 @@ export default function App() {
                 clientes={clientes}
                 sessaoCaixaAberta={Boolean(sessaoCaixaAtiva)}
                 podeDarDesconto={membroAtivo.permissoes.dar_desconto}
+                lojaId={sessaoNuvem?.lojaId || obterLojaIdAtual()}
+                configPixOnline={configPixOnline}
+                configMaquininha={configMaquininha}
+                configDisplayPix={configDisplayPix}
+                onAbrirConfigPixOnline={
+                  podeConfigurar ? () => setModalConfigPixOnlineAberto(true) : undefined
+                }
+                onAbrirConfigMaquininha={
+                  podeConfigurar ? () => setModalConfigMaquininhaAberto(true) : undefined
+                }
                 onAlterarQuantidade={(id, novaQtd) => {
                   if (novaQtd <= 0) setCarrinho((prev) => prev.filter((c) => c.id !== id));
                   else
@@ -3182,6 +3257,10 @@ export default function App() {
           osParaFinalizar ? clientes.find((c) => c.id === osParaFinalizar.clienteId) : null
         }
         sessaoCaixaAberta={Boolean(sessaoCaixaAtiva)}
+        lojaId={sessaoNuvem?.lojaId || obterLojaIdAtual()}
+        configPixOnline={configPixOnline}
+        configMaquininha={configMaquininha}
+        configDisplayPix={configDisplayPix}
         onAbrirCaixa={() => setModalCaixaVisivel(true)}
         onFechar={() => setOsParaFinalizar(null)}
         onConfirmarFinalizacao={handleConfirmarFinalizacaoOs}
@@ -3246,8 +3325,23 @@ export default function App() {
         venda={cupomVendaAtual?.venda || null}
         config={config}
         configFiscal={configFiscal}
+        estoque={estoque}
+        lojaId={sessaoNuvem?.lojaId || obterLojaIdAtual()}
         telefoneCliente={cupomVendaAtual?.telefone}
         onFechar={() => setCupomVendaAtual(null)}
+        onAtualizarVendaNfce={(vendaId, nfce, proximoNum) => {
+          setVendas((prev) =>
+            prev.map((v) => (v.id === vendaId ? { ...v, nfce } : v))
+          );
+          setCupomVendaAtual((prev) =>
+            prev && prev.venda.id === vendaId
+              ? { ...prev, venda: { ...prev.venda, nfce } }
+              : prev
+          );
+          if (typeof proximoNum === 'number' && proximoNum > 0) {
+            setConfigFiscal((prev) => ({ ...prev, proximoNumeroNfce: proximoNum }));
+          }
+        }}
         onAbrirConfigPix={
           podeConfigurar
             ? () => {
@@ -3381,6 +3475,57 @@ export default function App() {
         }}
         onSessaoNuvemAtualizada={(nova) => setSessaoNuvem(nova)}
         onLimparParaUsoLimpo={handleLimparParaUsoLimpo}
+        onAbrirConfigPixOnline={() => setModalConfigPixOnlineAberto(true)}
+        onAbrirConfigMaquininha={() => setModalConfigMaquininhaAberto(true)}
+        onAbrirConfigDisplayPix={() => setModalConfigDisplayPixAberto(true)}
+      />
+
+      <ConfigPixOnlineModal
+        visivel={podeConfigurar && modalConfigPixOnlineAberto}
+        onFechar={() => setModalConfigPixOnlineAberto(false)}
+        loja={{
+          id: sessaoNuvem?.lojaId || obterLojaIdAtual(),
+          nome: config.nome,
+          cnpj: config.cnpjOuCpf,
+          chavePix: config.chavePix,
+          cidade: config.cidade,
+        }}
+        onConfigAtualizada={(cfg) => {
+          setConfigPixOnline(cfg);
+          mostrarToast('PIX Automático atualizado!');
+        }}
+      />
+
+      <ConfigMaquininhaModal
+        visivel={podeConfigurar && modalConfigMaquininhaAberto}
+        onFechar={() => setModalConfigMaquininhaAberto(false)}
+        loja={{
+          id: sessaoNuvem?.lojaId || obterLojaIdAtual(),
+          nome: config.nome,
+          cnpj: config.cnpjOuCpf,
+          chavePix: config.chavePix,
+          cidade: config.cidade,
+        }}
+        onConfigAtualizada={(cfg) => {
+          setConfigMaquininha(cfg);
+          mostrarToast('Maquininha em Nuvem atualizada!');
+        }}
+      />
+
+      <ConfigDisplayPixModal
+        visivel={podeConfigurar && modalConfigDisplayPixAberto}
+        onFechar={() => setModalConfigDisplayPixAberto(false)}
+        loja={{
+          id: sessaoNuvem?.lojaId || obterLojaIdAtual(),
+          nome: config.nome,
+          cnpj: config.cnpjOuCpf,
+          chavePix: config.chavePix,
+          cidade: config.cidade,
+        }}
+        onConfigAtualizada={(cfg) => {
+          setConfigDisplayPix(cfg);
+          mostrarToast('Display PIX de Balcão atualizado!');
+        }}
       />
 
       <TelaLoginModal
