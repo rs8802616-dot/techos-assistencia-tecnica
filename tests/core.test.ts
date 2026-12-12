@@ -1441,6 +1441,9 @@ test('Multi-loja: links exclusivos (?loja=slug), isolamento e UnrecognizedLinkVi
   assert.ok(authClientCode.includes('normalizarSlugLoja'));
   assert.ok(authApiCode.includes('listar_lojas_master'));
   assert.ok(authApiCode.includes('criar_loja_master'));
+  assert.ok(authApiCode.includes('atualizar_loja_master'));
+  assert.ok(authApiCode.includes('excluir_loja_master'));
   assert.ok(authApiCode.includes('verificarLojaAutorizada'));
-  assert.ok(masterCode.includes('Copiar Link Exclusivo'));
+  assert.ok(masterCode.includes('Copiar Link'));
+  assert.ok(masterCode.includes('Nova Loja Cliente'));
 });

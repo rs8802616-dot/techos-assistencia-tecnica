@@ -99,6 +99,11 @@ export interface LojaRegistryItem {
   lojaId: string;
   nome: string;
   slug: string;
+  cnpj?: string;
+  telefone?: string;
+  cidade?: string;
+  limiteUsuarios?: number;
+  modulosLiberados?: Record<string, boolean>;
   ativa: boolean;
   padrao?: boolean;
   criadoEm?: number;
@@ -642,6 +647,11 @@ export async function listarLojasMasterServidor(): Promise<RespostaAuthServidor>
 export async function criarLojaMasterServidor(params: {
   nome: string;
   slug?: string;
+  cnpj?: string;
+  telefone?: string;
+  cidade?: string;
+  limiteUsuarios?: number;
+  modulosLiberados?: Record<string, boolean>;
   adminNome?: string;
   adminUsuario: string;
   adminSenha: string;
@@ -652,11 +662,46 @@ export async function criarLojaMasterServidor(params: {
     acao: 'criar_loja_master',
     nome: params.nome,
     slug: params.slug,
+    cnpj: params.cnpj,
+    telefone: params.telefone,
+    cidade: params.cidade,
+    limiteUsuarios: params.limiteUsuarios,
+    modulosLiberados: params.modulosLiberados,
     adminNome: params.adminNome,
     adminUsuario: params.adminUsuario,
     adminSenha: params.adminSenha,
     lojaUsuario: params.lojaUsuario,
     lojaSenha: params.lojaSenha,
+  });
+}
+
+export async function atualizarLojaMasterServidor(params: {
+  lojaId: string;
+  nome: string;
+  cnpj?: string;
+  telefone?: string;
+  cidade?: string;
+  limiteUsuarios?: number;
+  modulosLiberados?: Record<string, boolean>;
+}): Promise<RespostaAuthServidor> {
+  return requisitarAuth({
+    acao: 'atualizar_loja_master',
+    lojaId: params.lojaId,
+    nome: params.nome,
+    cnpj: params.cnpj,
+    telefone: params.telefone,
+    cidade: params.cidade,
+    limiteUsuarios: params.limiteUsuarios,
+    modulosLiberados: params.modulosLiberados,
+  });
+}
+
+export async function excluirLojaMasterServidor(
+  lojaId: string
+): Promise<RespostaAuthServidor> {
+  return requisitarAuth({
+    acao: 'excluir_loja_master',
+    lojaId,
   });
 }
 

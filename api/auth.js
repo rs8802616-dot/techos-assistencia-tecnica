@@ -722,6 +722,14 @@ async function lerRegistroLojas(sa, accessToken, timeoutMs = 6000) {
       lojaId: idLimpo,
       nome: sanitizarTextoCurto(item.nome || idLimpo, 120) || idLimpo,
       slug: normalizarSlugLojaServer(item.slug || idLimpo) || idLimpo,
+      cnpj: item.cnpj ? sanitizarTextoCurto(item.cnpj, 24) : '',
+      telefone: item.telefone ? sanitizarTextoCurto(item.telefone, 24) : '',
+      cidade: item.cidade ? sanitizarTextoCurto(item.cidade, 60) : '',
+      limiteUsuarios: Number.isFinite(Number(item.limiteUsuarios)) ? Number(item.limiteUsuarios) : 0,
+      modulosLiberados:
+        item.modulosLiberados && typeof item.modulosLiberados === 'object'
+          ? item.modulosLiberados
+          : null,
       ativa: item.ativa !== false,
       padrao: idLimpo === 'loja-matriz' || Boolean(item.padrao),
       criadoEm: Number(item.criadoEm || 0),
@@ -2112,10 +2120,24 @@ export default async function handler(req, res) {
 
     const agoraMs = Date.now();
     const agoraIso = new Date(agoraMs).toISOString();
+    const cnpj = sanitizarTextoCurto(body?.cnpj || '', 24);
+    const telefone = sanitizarTextoCurto(body?.telefone || '', 24);
+    const cidade = sanitizarTextoCurto(body?.cidade || '', 60);
+    const limiteUsuarios = Math.max(0, Number(body?.limiteUsuarios || 0) || 0);
+    const modulosLiberados =
+      body?.modulosLiberados && typeof body.modulosLiberados === 'object'
+        ? body.modulosLiberados
+        : null;
+
     const novaLoja = {
       lojaId: slugBruto,
       nome,
       slug: slugBruto,
+      cnpj,
+      telefone,
+      cidade,
+      limiteUsuarios,
+      modulosLiberados,
       ativa: true,
       padrao: false,
       criadoEm: agoraMs,
@@ -2155,6 +2177,10 @@ export default async function handler(req, res) {
         lojaId: slugBruto,
         nome,
         subtitulo: 'Assistência Técnica Especializada',
+        cnpjOuCpf: cnpj,
+        telefone,
+        whatsapp: telefone,
+        cidade,
         atualizadoEm: agoraIso,
       }),
     ];
@@ -2193,6 +2219,69 @@ export default async function handler(req, res) {
     const atualizadas = lojasAtuais.map((l) =>
       l.lojaId === alvoId ? { ...l, ativa: l.padrao ? true : ativa } : l
     );
+    await gravarDocFirestore(sa, accessToken, 'config_sistema', 'lojas_registry', {
+      lojas: atualizadas,
+      atualizadoEm: new Date().toISOString(),
+    });
+    return res.status(200).json({ ok: true, lojas: atualizadas });
+  }
+
+  if (acao === 'atualizar_loja_master') {
+    const sessao = lerSessaoCookie(req, segredoSessao);
+    if (!isSessaoMaster(sessao)) {
+      return res.status(403).json({ ok: false, error: 'Apenas o Programador Master pode editar lojas.' });
+    }
+    const alvoId = sanitizarChaveLockout(body?.lojaId || '');
+    const nome = sanitizarTextoCurto(body?.nome || '', 120);
+    if (!alvoId || !nome) {
+      return res.status(400).json({ ok: false, error: 'Informe o identificador e o nome da loja.' });
+    }
+    const cnpj = sanitizarTextoCurto(body?.cnpj || '', 24);
+    const telefone = sanitizarTextoCurto(body?.telefone || '', 24);
+    const cidade = sanitizarTextoCurto(body?.cidade || '', 60);
+    const limiteUsuarios = Math.max(0, Number(body?.limiteUsuarios || 0) || 0);
+    const modulosLiberados =
+      body?.modulosLiberados && typeof body.modulosLiberados === 'object'
+        ? body.modulosLiberados
+        : null;
+
+    const lojasAtuais = await lerRegistroLojas(sa, accessToken);
+    const atualizadas = lojasAtuais.map((l) =>
+      l.lojaId === alvoId
+        ? { ...l, nome, cnpj, telefone, cidade, limiteUsuarios, modulosLiberados }
+        : l
+    );
+    const agoraIso = new Date().toISOString();
+    const assistAtual = await lerDocFirestore(sa, accessToken, 'assistencias', alvoId).catch(() => null);
+    await Promise.all([
+      gravarDocFirestore(sa, accessToken, 'config_sistema', 'lojas_registry', {
+        lojas: atualizadas,
+        atualizadoEm: agoraIso,
+      }),
+      gravarDocFirestore(sa, accessToken, 'assistencias', alvoId, {
+        ...(assistAtual || {}),
+        lojaId: alvoId,
+        nome,
+        cnpjOuCpf: cnpj || assistAtual?.cnpjOuCpf || '',
+        telefone: telefone || assistAtual?.telefone || '',
+        cidade: cidade || assistAtual?.cidade || '',
+        atualizadoEm: agoraIso,
+      }),
+    ]);
+    return res.status(200).json({ ok: true, lojas: atualizadas });
+  }
+
+  if (acao === 'excluir_loja_master') {
+    const sessao = lerSessaoCookie(req, segredoSessao);
+    if (!isSessaoMaster(sessao)) {
+      return res.status(403).json({ ok: false, error: 'Apenas o Programador Master pode excluir lojas.' });
+    }
+    const alvoId = sanitizarChaveLockout(body?.lojaId || '');
+    if (!alvoId || alvoId === 'loja-matriz') {
+      return res.status(400).json({ ok: false, error: 'A Loja Matriz padrão não pode ser excluída.' });
+    }
+    const lojasAtuais = await lerRegistroLojas(sa, accessToken);
+    const atualizadas = lojasAtuais.filter((l) => l.lojaId !== alvoId);
     await gravarDocFirestore(sa, accessToken, 'config_sistema', 'lojas_registry', {
       lojas: atualizadas,
       atualizadoEm: new Date().toISOString(),

@@ -12,11 +12,14 @@ import {
   Link2,
   Lock,
   LogOut,
+  Pencil,
   Plus,
   RefreshCw,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Store,
+  Trash2,
   Unlock,
 } from 'lucide-react';
 import {
@@ -25,8 +28,10 @@ import {
   SessaoAtivaServidor,
   SessaoServidor,
   alternarLojaMasterServidor,
+  atualizarLojaMasterServidor,
   criarLojaMasterServidor,
   encerrarSessaoRemotaServidor,
+  excluirLojaMasterServidor,
   listarLojasMasterServidor,
   listarSegurancaServidor,
   masterConfigurarAcessosServidor,
@@ -34,6 +39,7 @@ import {
   revogarLockoutServidor,
   revogarSenhaLojaServidor,
 } from '../lib/authClient';
+import { mascaraCpfCnpj, mascaraTelefone } from '../lib/mascaras';
 import { avaliarForcaSenha, validarPoliticaSenha } from '../utils/security';
 
 interface PainelProgramadorViewProps {
@@ -102,13 +108,34 @@ export const PainelProgramadorView: React.FC<PainelProgramadorViewProps> = ({
     sessaoNuvem.lojaId || 'loja-matriz'
   );
   const [linkCopiadoId, setLinkCopiadoId] = useState<string>('');
-  const [mostrarFormNovaLoja, setMostrarFormNovaLoja] = useState(false);
+  const [lojaEditandoId, setLojaEditandoId] = useState<string | null>(null);
   const [novaLojaNome, setNovaLojaNome] = useState('');
   const [novaLojaSlug, setNovaLojaSlug] = useState('');
+  const [novaLojaCnpj, setNovaLojaCnpj] = useState('');
+  const [novaLojaTelefone, setNovaLojaTelefone] = useState('');
+  const [novaLojaCidade, setNovaLojaCidade] = useState('');
+  const [novaLojaLimiteUsuarios, setNovaLojaLimiteUsuarios] = useState<number>(0);
   const [novaLojaAdminUser, setNovaLojaAdminUser] = useState('admin');
   const [novaLojaAdminSenha, setNovaLojaAdminSenha] = useState('');
   const [novaLojaFuncUser, setNovaLojaFuncUser] = useState('loja');
   const [novaLojaFuncSenha, setNovaLojaFuncSenha] = useState('');
+  const [modulosLojaExpandidos, setModulosLojaExpandidos] = useState(false);
+  const [buscaLoja, setBuscaLoja] = useState('');
+  const [modulosNovaLoja, setModulosNovaLoja] = useState<Record<string, boolean>>({
+    os: true,
+    orcamentos: true,
+    pdv: true,
+    estoque: true,
+    caixa: true,
+    despesas: true,
+    relatorios: true,
+    anti_abandono: true,
+    calculadora_risco: true,
+    garantias: true,
+    clientes: true,
+    etiquetas: true,
+    pagamentos_fiscal: true,
+  });
 
   const carregarLojas = useCallback(async () => {
     const res = await listarLojasMasterServidor().catch(() => null);
@@ -357,136 +384,227 @@ export const PainelProgramadorView: React.FC<PainelProgramadorViewProps> = ({
           </div>
         )}
 
-        {/* Lojas & Links Exclusivos */}
-        <div className="bg-slate-900 border border-sky-500/30 rounded-2xl p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="flex items-center gap-2 font-black text-sm text-sky-300">
-                <Link2 size={17} />
-                <span>Lojas Cadastradas &amp; Links Exclusivos (Multi-Loja)</span>
-              </div>
-              <p className="text-[11px] text-slate-400 mt-0.5">
-                Cada loja tem seu próprio banco de dados isolado na nuvem e seu link exclusivo{' '}
-                <code className="text-sky-300">/?loja=identificador</code>. Sem o link da loja, ninguém acessa os dados.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setMostrarFormNovaLoja((v) => !v)}
-              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Plus size={14} />
-              <span>{mostrarFormNovaLoja ? 'Cancelar' : 'Nova Loja / Link'}</span>
-            </button>
-          </div>
-
-          {mostrarFormNovaLoja && (
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                setMsgErro('');
-                setMsgSucesso('');
-                const slugFinal = normalizarSlugLoja(novaLojaSlug || novaLojaNome);
-                if (!novaLojaNome.trim() || slugFinal.length < 3) {
-                  setMsgErro('Informe o nome da loja e um identificador com ao menos 3 caracteres.');
+        {/* Gerenciador Multi-Loja (Cadastro de Lojas Clientes + Links Exclusivos) */}
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+          {/* Coluna Esquerda: Cadastro / Edição de Loja Cliente */}
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setMsgErro('');
+              setMsgSucesso('');
+              if (lojaEditandoId) {
+                if (!novaLojaNome.trim()) {
+                  setMsgErro('Informe o nome da loja.');
                   return;
-                }
-                const polAdmin = validarPoliticaSenha(novaLojaAdminSenha, novaLojaAdminUser);
-                if (!polAdmin.valido) {
-                  setMsgErro(`Admin da Nova Loja: ${polAdmin.erro}`);
-                  return;
-                }
-                if (novaLojaFuncUser.trim() && novaLojaFuncSenha.trim()) {
-                  const polFunc = validarPoliticaSenha(novaLojaFuncSenha, novaLojaFuncUser);
-                  if (!polFunc.valido) {
-                    setMsgErro(`Funcionário da Nova Loja: ${polFunc.erro}`);
-                    return;
-                  }
                 }
                 setSalvando(true);
                 try {
-                  const res = await criarLojaMasterServidor({
+                  const res = await atualizarLojaMasterServidor({
+                    lojaId: lojaEditandoId,
                     nome: novaLojaNome.trim(),
-                    slug: slugFinal,
-                    adminUsuario: novaLojaAdminUser.trim(),
-                    adminSenha: novaLojaAdminSenha,
-                    lojaUsuario: novaLojaFuncUser.trim() || undefined,
-                    lojaSenha: novaLojaFuncSenha || undefined,
+                    cnpj: novaLojaCnpj.trim(),
+                    telefone: novaLojaTelefone.trim(),
+                    cidade: novaLojaCidade.trim(),
+                    limiteUsuarios: novaLojaLimiteUsuarios,
+                    modulosLiberados: modulosNovaLoja,
                   });
-                  if (!res.ok || !res.loja) {
-                    setMsgErro(res.error || 'Não foi possível criar a loja.');
+                  if (!res.ok) {
+                    setMsgErro(res.error || 'Falha ao atualizar loja.');
                     return;
                   }
-                  const linkGerado = `${window.location.origin}/?loja=${res.loja.lojaId}`;
-                  setMostrarFormNovaLoja(false);
+                  if (res.lojas) setLojas(res.lojas);
+                  setLojaEditandoId(null);
                   setNovaLojaNome('');
                   setNovaLojaSlug('');
-                  setNovaLojaAdminSenha('');
-                  setNovaLojaFuncSenha('');
-                  setLojaSelecionadaId(res.loja.lojaId);
-                  setMsgSucesso(`✅ Loja "${res.loja.nome}" criada! Link exclusivo: ${linkGerado}`);
-                  await carregarLojas();
+                  setNovaLojaCnpj('');
+                  setNovaLojaTelefone('');
+                  setNovaLojaCidade('');
+                  setNovaLojaLimiteUsuarios(0);
+                  setMsgSucesso('✅ Dados e módulos da loja atualizados na nuvem!');
                 } finally {
                   setSalvando(false);
                 }
-              }}
-              className="p-4 rounded-xl bg-slate-950 border border-emerald-500/30 space-y-3"
-            >
-              <div className="text-xs font-black text-emerald-300">
-                Cadastrar Nova Assistência Técnica Isolada
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                    Nome da Loja / Assistência
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={novaLojaNome}
-                    onChange={(e) => {
-                      setNovaLojaNome(e.target.value);
-                      if (!novaLojaSlug || novaLojaSlug === normalizarSlugLoja(novaLojaNome)) {
-                        setNovaLojaSlug(normalizarSlugLoja(e.target.value));
-                      }
-                    }}
-                    placeholder="Ex: TechCell Centro"
-                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                    Identificador do Link (?loja=...)
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={novaLojaSlug}
-                    onChange={(e) => setNovaLojaSlug(normalizarSlugLoja(e.target.value))}
-                    placeholder="techcell-centro"
-                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-sky-300 font-mono"
-                  />
-                </div>
-                <div className="flex flex-col justify-end text-[11px] text-slate-400">
-                  <span>Link gerado:</span>
-                  <code className="text-emerald-300 truncate">
-                    {typeof window !== 'undefined' ? window.location.origin : ''}/?loja=
-                    {novaLojaSlug || 'slug'}
-                  </code>
-                </div>
-              </div>
+                return;
+              }
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              const slugFinal = normalizarSlugLoja(novaLojaSlug || novaLojaNome);
+              if (!novaLojaNome.trim() || slugFinal.length < 3) {
+                setMsgErro('Informe o nome da loja e um identificador com ao menos 3 caracteres.');
+                return;
+              }
+              const polAdmin = validarPoliticaSenha(novaLojaAdminSenha, novaLojaAdminUser);
+              if (!polAdmin.valido) {
+                setMsgErro(`Admin da Nova Loja: ${polAdmin.erro}`);
+                return;
+              }
+              if (novaLojaFuncUser.trim() && novaLojaFuncSenha.trim()) {
+                const polFunc = validarPoliticaSenha(novaLojaFuncSenha, novaLojaFuncUser);
+                if (!polFunc.valido) {
+                  setMsgErro(`Funcionário da Nova Loja: ${polFunc.erro}`);
+                  return;
+                }
+              }
+              setSalvando(true);
+              try {
+                const res = await criarLojaMasterServidor({
+                  nome: novaLojaNome.trim(),
+                  slug: slugFinal,
+                  cnpj: novaLojaCnpj.trim(),
+                  telefone: novaLojaTelefone.trim(),
+                  cidade: novaLojaCidade.trim(),
+                  limiteUsuarios: novaLojaLimiteUsuarios,
+                  modulosLiberados: modulosNovaLoja,
+                  adminUsuario: novaLojaAdminUser.trim(),
+                  adminSenha: novaLojaAdminSenha,
+                  lojaUsuario: novaLojaFuncUser.trim() || undefined,
+                  lojaSenha: novaLojaFuncSenha || undefined,
+                });
+                if (!res.ok || !res.loja) {
+                  setMsgErro(res.error || 'Não foi possível criar a loja.');
+                  return;
+                }
+                const linkGerado = `${window.location.origin}/?loja=${res.loja.lojaId}`;
+                setNovaLojaNome('');
+                setNovaLojaSlug('');
+                setNovaLojaCnpj('');
+                setNovaLojaTelefone('');
+                setNovaLojaCidade('');
+                setNovaLojaLimiteUsuarios(0);
+                setNovaLojaAdminSenha('');
+                setNovaLojaFuncSenha('');
+                setLojaSelecionadaId(res.loja.lojaId);
+                setMsgSucesso(`✅ Loja "${res.loja.nome}" cadastrada! Link exclusivo: ${linkGerado}`);
+                await carregarLojas();
+              } finally {
+                setSalvando(false);
+              }
+            }}
+            className="xl:col-span-5 bg-slate-900 border border-emerald-500/35 rounded-2xl p-5 space-y-3.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-lg bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0">
+                  {lojaEditandoId ? <Pencil size={15} /> : <Plus size={16} />}
+                </div>
+                <div>
+                  <h2 className="text-sm font-black text-white">
+                    {lojaEditandoId ? 'Editar Loja Cliente & Plano' : 'Nova Loja Cliente'}
+                  </h2>
+                  <p className="text-[10.5px] text-slate-400">
+                    Dados cadastrais, link exclusivo, credenciais e módulos
+                  </p>
+                </div>
+              </div>
+              {lojaEditandoId && (
+                <span className="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 text-[10px] font-bold">
+                  Editando
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                  Nome da Loja / Assistência
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={novaLojaNome}
+                  onChange={(e) => {
+                    setNovaLojaNome(e.target.value);
+                    if (!lojaEditandoId && (!novaLojaSlug || novaLojaSlug === normalizarSlugLoja(novaLojaNome))) {
+                      setNovaLojaSlug(normalizarSlugLoja(e.target.value));
+                    }
+                  }}
+                  placeholder="Ex: TechCell Centro"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                  CNPJ ou CPF (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={novaLojaCnpj}
+                  onChange={(e) => setNovaLojaCnpj(mascaraCpfCnpj(e.target.value))}
+                  placeholder="00.000.000/0001-00"
+                  maxLength={18}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                  WhatsApp / Telefone
+                </label>
+                <input
+                  type="text"
+                  value={novaLojaTelefone}
+                  onChange={(e) => setNovaLojaTelefone(mascaraTelefone(e.target.value))}
+                  placeholder="(11) 99999-0000"
+                  maxLength={15}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                  Cidade / UF
+                </label>
+                <input
+                  type="text"
+                  value={novaLojaCidade}
+                  onChange={(e) => setNovaLojaCidade(e.target.value)}
+                  placeholder="Ex: São Paulo - SP"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                  Identificador do Link (?loja=...)
+                </label>
+                <input
+                  type="text"
+                  required
+                  disabled={Boolean(lojaEditandoId)}
+                  value={novaLojaSlug}
+                  onChange={(e) => setNovaLojaSlug(normalizarSlugLoja(e.target.value))}
+                  placeholder="techcell-centro"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-sky-300 font-mono disabled:opacity-60"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                  Cota de Usuários (0 = ilimitado)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={novaLojaLimiteUsuarios}
+                  onChange={(e) => setNovaLojaLimiteUsuarios(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white font-bold"
+                />
+              </div>
+            </div>
+
+            {!lojaEditandoId && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 border-t border-slate-800">
                 <div>
                   <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                    Usuário Admin
+                    Usuário Admin Inicial
                   </label>
                   <input
                     type="text"
                     required
                     value={novaLojaAdminUser}
                     onChange={(e) => setNovaLojaAdminUser(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
                   />
                 </div>
                 <div>
@@ -499,157 +617,320 @@ export const PainelProgramadorView: React.FC<PainelProgramadorViewProps> = ({
                     value={novaLojaAdminSenha}
                     onChange={(e) => setNovaLojaAdminSenha(e.target.value)}
                     placeholder="Ex: Admin2026"
-                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
                   />
                 </div>
                 <div>
                   <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                    Usuário Funcionário (opcional)
+                    Usuário Loja / Func. (opcional)
                   </label>
                   <input
                     type="text"
                     value={novaLojaFuncUser}
                     onChange={(e) => setNovaLojaFuncUser(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
                   />
                 </div>
                 <div>
                   <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                    Senha Funcionário (opcional)
+                    Senha Loja / Func. (opcional)
                   </label>
                   <input
                     type="password"
                     value={novaLojaFuncSenha}
                     onChange={(e) => setNovaLojaFuncSenha(e.target.value)}
                     placeholder="Ex: Loja2026"
-                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
                   />
                 </div>
               </div>
+            )}
 
-              <div className="flex justify-end">
+            {/* Módulos Liberados (Plano da Loja) */}
+            <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-slate-200">
+                  Módulos Liberados no Plano ({Object.values(modulosNovaLoja).filter(Boolean).length})
+                </span>
                 <button
-                  type="submit"
-                  disabled={salvando}
-                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                  type="button"
+                  onClick={() => setModulosLojaExpandidos((v) => !v)}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 text-[10.5px] font-bold cursor-pointer"
                 >
-                  {salvando ? 'Criando loja...' : 'Criar Loja & Gerar Link'}
+                  {modulosLojaExpandidos ? 'Ocultar' : 'Personalizar'}
                 </button>
               </div>
-            </form>
-          )}
+              {modulosLojaExpandidos && (
+                <div className="grid grid-cols-2 gap-1.5 pt-1">
+                  {[
+                    { key: 'os', label: 'Ordens de Serviço' },
+                    { key: 'orcamentos', label: 'Orçamentos Rápidos' },
+                    { key: 'pdv', label: 'PDV Balcão' },
+                    { key: 'estoque', label: 'Estoque & Peças' },
+                    { key: 'caixa', label: 'Caixa / Turno' },
+                    { key: 'despesas', label: 'Despesas' },
+                    { key: 'relatorios', label: 'Relatórios & BI' },
+                    { key: 'anti_abandono', label: 'Anti-Abandono' },
+                    { key: 'calculadora_risco', label: 'Calc. Preço & Risco' },
+                    { key: 'garantias', label: 'Garantias' },
+                    { key: 'clientes', label: 'Clientes' },
+                    { key: 'etiquetas', label: 'Etiquetas' },
+                    { key: 'pagamentos_fiscal', label: 'NFC-e / PIX / Maquininha' },
+                  ].map((m) => (
+                    <label
+                      key={m.key}
+                      className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-[10.5px] text-slate-200 cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={modulosNovaLoja[m.key] !== false}
+                        onChange={() =>
+                          setModulosNovaLoja((prev) => ({
+                            ...prev,
+                            [m.key]: prev[m.key] === false,
+                          }))
+                        }
+                        className="accent-sky-500"
+                      />
+                      <span className="truncate">{m.label}</span>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {(lojas.length > 0
-              ? lojas
-              : [
-                  {
-                    lojaId: 'loja-matriz',
-                    nome: nomeLojaAtual || 'Loja Matriz (Padrão)',
-                    slug: 'loja-matriz',
-                    ativa: true,
-                    padrao: true,
-                  },
-                ]
-            ).map((loja) => {
-              const selecionada = lojaSelecionadaId === loja.lojaId;
-              const linkCompleto =
-                typeof window !== 'undefined'
-                  ? `${window.location.origin}/?loja=${encodeURIComponent(loja.lojaId)}`
-                  : `/?loja=${loja.lojaId}`;
-              return (
-                <div
-                  key={loja.lojaId}
-                  onClick={() => setLojaSelecionadaId(loja.lojaId)}
-                  className={`p-3.5 rounded-xl border transition cursor-pointer space-y-2 ${
-                    selecionada
-                      ? 'bg-sky-950/50 border-sky-400/70'
-                      : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
-                  }`}
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                disabled={salvando}
+                className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+              >
+                {salvando
+                  ? 'Salvando...'
+                  : lojaEditandoId
+                    ? 'Salvar Alterações da Loja'
+                    : 'Cadastrar Loja Cliente & Gerar Link'}
+              </button>
+              {lojaEditandoId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLojaEditandoId(null);
+                    setNovaLojaNome('');
+                    setNovaLojaSlug('');
+                    setNovaLojaCnpj('');
+                    setNovaLojaTelefone('');
+                    setNovaLojaCidade('');
+                    setNovaLojaLimiteUsuarios(0);
+                  }}
+                  className="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-xs font-black text-white truncate flex items-center gap-1.5">
-                        <Store size={13} className="text-sky-400 shrink-0" />
-                        <span>{loja.nome}</span>
-                        {selecionada && (
-                          <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[9px] font-extrabold">
-                            Gerenciando
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[11px] text-slate-400 font-mono truncate">
-                        /?loja={loja.lojaId}
-                      </div>
-                    </div>
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        loja.ativa !== false
-                          ? 'bg-emerald-500/20 text-emerald-300'
-                          : 'bg-rose-500/20 text-rose-300'
+                  Cancelar
+                </button>
+              )}
+            </div>
+          </form>
+
+          {/* Coluna Direita: Lojas Cadastradas & Links Exclusivos */}
+          <div className="xl:col-span-7 bg-slate-900 border border-sky-500/30 rounded-2xl p-5 space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-2 font-black text-sm text-sky-300">
+                  <Link2 size={17} />
+                  <span>Lojas Clientes Cadastradas ({lojas.length || 1})</span>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Clique em uma loja para gerenciar suas senhas abaixo ou copie o link exclusivo{' '}
+                  <code className="text-sky-300">/?loja=slug</code>.
+                </p>
+              </div>
+              <div className="relative">
+                <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={buscaLoja}
+                  onChange={(e) => setBuscaLoja(e.target.value)}
+                  placeholder="Buscar loja, CNPJ ou slug..."
+                  className="pl-8 pr-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white w-52"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2.5 max-h-[520px] overflow-y-auto pr-1">
+              {(lojas.length > 0
+                ? lojas
+                : [
+                    {
+                      lojaId: 'loja-matriz',
+                      nome: nomeLojaAtual || 'Loja Matriz (Padrão)',
+                      slug: 'loja-matriz',
+                      ativa: true,
+                      padrao: true,
+                    },
+                  ]
+              )
+                .filter((l) => {
+                  const q = buscaLoja.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    l.nome.toLowerCase().includes(q) ||
+                    l.lojaId.toLowerCase().includes(q) ||
+                    String(l.cnpj || '').toLowerCase().includes(q) ||
+                    String(l.cidade || '').toLowerCase().includes(q)
+                  );
+                })
+                .map((loja) => {
+                  const selecionada = lojaSelecionadaId === loja.lojaId;
+                  const linkCompleto =
+                    typeof window !== 'undefined'
+                      ? `${window.location.origin}/?loja=${encodeURIComponent(loja.lojaId)}`
+                      : `/?loja=${loja.lojaId}`;
+                  return (
+                    <div
+                      key={loja.lojaId}
+                      onClick={() => setLojaSelecionadaId(loja.lojaId)}
+                      className={`p-3.5 rounded-xl border transition cursor-pointer space-y-2 ${
+                        selecionada
+                          ? 'bg-sky-950/50 border-sky-400/70'
+                          : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
                       }`}
                     >
-                      {loja.ativa !== false ? 'Ativa' : 'Suspensa'}
-                    </span>
-                  </div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-black text-white truncate flex items-center gap-1.5">
+                            <Store size={13} className="text-sky-400 shrink-0" />
+                            <span>{loja.nome}</span>
+                            {selecionada && (
+                              <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[9px] font-extrabold">
+                                Gerenciando
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-400 font-mono truncate">
+                            /?loja={loja.lojaId}
+                            {loja.cnpj ? ` • ${loja.cnpj}` : ''}
+                            {loja.cidade ? ` • ${loja.cidade}` : ''}
+                          </div>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                            loja.ativa !== false
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-rose-500/20 text-rose-300'
+                          }`}
+                        >
+                          {loja.ativa !== false ? 'Ativa' : 'Suspensa'}
+                        </span>
+                      </div>
 
-                  <div
-                    className="flex flex-wrap items-center gap-2 pt-1"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(linkCompleto).catch(() => {});
-                        setLinkCopiadoId(loja.lojaId);
-                        setTimeout(() => setLinkCopiadoId(''), 2000);
-                      }}
-                      className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      {linkCopiadoId === loja.lojaId ? (
-                        <Check size={12} />
-                      ) : (
-                        <Copy size={12} />
-                      )}
-                      <span>
-                        {linkCopiadoId === loja.lojaId ? 'Link Copiado!' : 'Copiar Link Exclusivo'}
-                      </span>
-                    </button>
-
-                    <a
-                      href={linkCompleto}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold inline-flex items-center gap-1 no-underline"
-                    >
-                      <ExternalLink size={12} />
-                      <span>Abrir</span>
-                    </a>
-
-                    {!loja.padrao && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          setSalvando(true);
-                          try {
-                            const r = await alternarLojaMasterServidor(
-                              loja.lojaId,
-                              loja.ativa === false
-                            );
-                            if (r.ok && r.lojas) setLojas(r.lojas);
-                          } finally {
-                            setSalvando(false);
-                          }
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-[11px] font-bold cursor-pointer"
+                      <div
+                        className="flex flex-wrap items-center gap-1.5 pt-1"
+                        onClick={(e) => e.stopPropagation()}
                       >
-                        {loja.ativa !== false ? 'Suspender' : 'Reativar'}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(linkCompleto).catch(() => {});
+                            setLinkCopiadoId(loja.lojaId);
+                            setTimeout(() => setLinkCopiadoId(''), 2000);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          {linkCopiadoId === loja.lojaId ? (
+                            <Check size={12} />
+                          ) : (
+                            <Copy size={12} />
+                          )}
+                          <span>
+                            {linkCopiadoId === loja.lojaId ? 'Copiado!' : 'Copiar Link'}
+                          </span>
+                        </button>
+
+                        <a
+                          href={linkCompleto}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold inline-flex items-center gap-1 no-underline"
+                        >
+                          <ExternalLink size={12} />
+                          <span>Abrir</span>
+                        </a>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLojaEditandoId(loja.lojaId);
+                            setNovaLojaNome(loja.nome);
+                            setNovaLojaSlug(loja.lojaId);
+                            setNovaLojaCnpj(loja.cnpj || '');
+                            setNovaLojaTelefone(loja.telefone || '');
+                            setNovaLojaCidade(loja.cidade || '');
+                            setNovaLojaLimiteUsuarios(loja.limiteUsuarios || 0);
+                            if (loja.modulosLiberados) {
+                              setModulosNovaLoja((prev) => ({
+                                ...prev,
+                                ...loja.modulosLiberados,
+                              }));
+                            }
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Pencil size={11} />
+                          <span>Editar</span>
+                        </button>
+
+                        {!loja.padrao && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                setSalvando(true);
+                                try {
+                                  const r = await alternarLojaMasterServidor(
+                                    loja.lojaId,
+                                    loja.ativa === false
+                                  );
+                                  if (r.ok && r.lojas) setLojas(r.lojas);
+                                } finally {
+                                  setSalvando(false);
+                                }
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-[11px] font-bold cursor-pointer"
+                            >
+                              {loja.ativa !== false ? 'Suspender' : 'Reativar'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (!window.confirm(`Remover "${loja.nome}" da lista de lojas?`)) {
+                                  return;
+                                }
+                                setSalvando(true);
+                                try {
+                                  const r = await excluirLojaMasterServidor(loja.lojaId);
+                                  if (r.ok && r.lojas) {
+                                    setLojas(r.lojas);
+                                    if (lojaSelecionadaId === loja.lojaId) {
+                                      setLojaSelecionadaId('loja-matriz');
+                                    }
+                                    setMsgSucesso(`Loja "${loja.nome}" removida do registro.`);
+                                  }
+                                } finally {
+                                  setSalvando(false);
+                                }
+                              }}
+                              className="px-2 py-1.5 rounded-lg bg-rose-950/80 hover:bg-rose-900 text-rose-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                              title="Excluir loja do registro"
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
           </div>
         </div>
 
