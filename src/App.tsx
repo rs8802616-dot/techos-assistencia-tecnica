@@ -6,17 +6,21 @@ import {
   Calculator,
   CalendarClock,
   Camera,
+  ChevronDown,
   ClipboardList,
+  CreditCard,
   Crown,
   DollarSign,
   LayoutDashboard,
   LogOut,
   Menu,
+  Monitor,
   Package,
   PackagePlus,
   Pencil,
   PieChart,
   Plus,
+  QrCode,
   Receipt,
   Scale,
   Search,
@@ -27,8 +31,10 @@ import {
   Tag,
   TrendingUp,
   Users,
+  Wallet,
   Wrench,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   CATEGORIAS_ASSISTENCIA,
@@ -145,17 +151,20 @@ import {
   calcularDiasRetencaoOs,
 } from './components/CentralAntiAbandonoModal';
 import { CalculadoraPrecoReparoModal } from './components/CalculadoraPrecoReparoModal';
+import { CentralPagamentosFiscalModal } from './components/CentralPagamentosFiscalModal';
 import { ConfigPixOnlineModal } from './components/ConfigPixOnlineModal';
 import { ConfigMaquininhaModal } from './components/ConfigMaquininhaModal';
 import { ConfigDisplayPixModal } from './components/ConfigDisplayPixModal';
 import {
   ConfigPixOnline,
   carregarConfigPixOnlineLocal,
+  isPixOnlinePronto,
   obterConfigPixOnlineServidor,
 } from './lib/pixOnlineClient';
 import {
   ConfigMaquininha,
   carregarConfigMaquininhaLocal,
+  isMaquininhaPronta,
   obterConfigMaquininhaServidor,
 } from './lib/maquininhaClient';
 import {
@@ -252,6 +261,10 @@ export default function App() {
   const [modalConfigPixOnlineAberto, setModalConfigPixOnlineAberto] = useState(false);
   const [modalConfigMaquininhaAberto, setModalConfigMaquininhaAberto] = useState(false);
   const [modalConfigDisplayPixAberto, setModalConfigDisplayPixAberto] = useState(false);
+  const [modalCentralPagamentosVisivel, setModalCentralPagamentosVisivel] = useState(false);
+  const [grupoMenuAberto, setGrupoMenuAberto] = useState<
+    'atendimento' | 'estoque' | 'financeiro' | 'pagamentos' | 'config' | null
+  >('atendimento');
 
   useEffect(() => {
     const lojaAlvo = sessaoNuvem?.lojaId || obterLojaIdAtual();
@@ -648,43 +661,6 @@ export default function App() {
   useEffect(() => {
     void revalidarSessaoInicial();
   }, [revalidarSessaoInicial]);
-
-  // Logout automático por inatividade (30 min Admin / 60 min Loja/Funcionário)
-  useEffect(() => {
-    if (!sessaoLiberada) return;
-    const limiteMs = ehAdminAtivo ? 30 * 60 * 1000 : 60 * 60 * 1000;
-    let timerId: number | undefined;
-    let ultimoReset = 0;
-
-    const agendarTimeout = (forcar = false) => {
-      const agora = Date.now();
-      if (!forcar && agora - ultimoReset < 5000) return;
-      ultimoReset = agora;
-      if (timerId) window.clearTimeout(timerId);
-      timerId = window.setTimeout(() => {
-        void encerrarSessaoComMotivo(
-          'Sessão encerrada automaticamente por inatividade para proteger a loja.',
-          true
-        );
-      }, limiteMs);
-    };
-
-    const onAtividade = () => agendarTimeout(false);
-    const eventos: Array<keyof WindowEventMap> = [
-      'mousemove',
-      'mousedown',
-      'keydown',
-      'touchstart',
-      'scroll',
-    ];
-    eventos.forEach((ev) => window.addEventListener(ev, onAtividade, { passive: true }));
-    agendarTimeout(true);
-
-    return () => {
-      if (timerId) window.clearTimeout(timerId);
-      eventos.forEach((ev) => window.removeEventListener(ev, onAtividade));
-    };
-  }, [sessaoLiberada, ehAdminAtivo, encerrarSessaoComMotivo]);
 
   // Monitoramento de sessão única e revogação remota (outras abas + servidor)
   useEffect(() => {
@@ -1931,291 +1907,679 @@ export default function App() {
             </button>
           </div>
 
-          {/* Navegação Principal */}
-          <nav className="flex-1 overflow-y-auto px-2.5 pb-3">
-            <div className="nav-section-label">Atendimento</div>
-            <div className="space-y-0.5">
+          {/* Navegação Principal por Categorias Retráteis */}
+          <nav className="flex-1 overflow-y-auto px-2.5 pb-3 space-y-2">
+            <button
+              type="button"
+              onClick={() => {
+                setAbaPrincipal('dashboard');
+                setMenuAtivo(false);
+              }}
+              className={`nav-btn ${abaPrincipal === 'dashboard' ? 'ativo' : ''}`}
+            >
+              <span className="flex items-center gap-2.5">
+                <LayoutDashboard size={16} className="shrink-0 opacity-85" />
+                <span>Início (Painel)</span>
+              </span>
+            </button>
+
+            {/* Categoria: Atendimento & O.S. */}
+            <div
+              className={`rounded-xl border transition-colors overflow-hidden ${
+                grupoMenuAberto === 'atendimento'
+                  ? 'border-sky-500/40 bg-slate-900/70'
+                  : 'border-white/10 bg-white/[0.03]'
+              }`}
+            >
               <button
                 type="button"
-                onClick={() => {
-                  setAbaPrincipal('dashboard');
-                  setMenuAtivo(false);
-                }}
-                className={`nav-btn ${abaPrincipal === 'dashboard' ? 'ativo' : ''}`}
+                onClick={() =>
+                  setGrupoMenuAberto((g) => (g === 'atendimento' ? null : 'atendimento'))
+                }
+                className="w-full px-2.5 py-2 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-white/[0.04]"
               >
-                <span className="flex items-center gap-2.5">
-                  <LayoutDashboard size={16} className="shrink-0 opacity-85" />
-                  <span>Início</span>
+                <span className="flex items-center gap-2 min-w-0">
+                  <span className="w-6 h-6 rounded-lg bg-sky-500/20 text-sky-300 flex items-center justify-center shrink-0">
+                    <Wrench size={13} />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-[11.5px] font-extrabold text-slate-100 truncate">
+                      Atendimento &amp; O.S.
+                    </span>
+                    <span className="block text-[9.5px] text-slate-400 truncate">
+                      OS, Orçamentos, Agenda, Clientes
+                    </span>
+                  </span>
                 </span>
+                <ChevronDown
+                  size={15}
+                  className={`text-slate-400 shrink-0 transition-transform duration-200 ${
+                    grupoMenuAberto === 'atendimento' ? 'rotate-180 text-sky-300' : ''
+                  }`}
+                />
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setAbaPrincipal('os');
-                  setMenuAtivo(false);
-                }}
-                className={`nav-btn ${abaPrincipal === 'os' ? 'ativo' : ''}`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Wrench size={16} className="shrink-0 opacity-85" />
-                  <span>Ordens de Serviço</span>
-                </span>
-                {osAbertasCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-sky-500/25 text-sky-200 text-[10px] font-extrabold">
-                    {osAbertasCount}
-                  </span>
-                )}
-              </button>
-
-              {podeGerenciarOrcamentos && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAbaPrincipal('orcamentos');
-                    setMenuAtivo(false);
-                  }}
-                  className={`nav-btn ${abaPrincipal === 'orcamentos' ? 'ativo' : ''}`}
-                >
-                  <span className="flex items-center gap-2.5">
-                    <ClipboardList size={16} className="shrink-0 opacity-85" />
-                    <span>Orçamentos Rápidos</span>
-                  </span>
-                  {orcamentosAbertosCount > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-amber-500/25 text-amber-200 text-[10px] font-extrabold">
-                      {orcamentosAbertosCount}
-                    </span>
-                  )}
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuAtivo(false);
-                  setModalAgendaVisivel(true);
-                }}
-                className="nav-btn"
-              >
-                <span className="flex items-center gap-2.5">
-                  <CalendarClock size={16} className="shrink-0 opacity-85" />
-                  <span>Agenda & Peças</span>
-                </span>
-                {agendaPendenciasCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-orange-500/25 text-orange-200 text-[10px] font-extrabold">
-                    {agendaPendenciasCount}
-                  </span>
-                )}
-              </button>
-
-              {podeGerenciarClientes && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuAtivo(false);
-                    setModalAntiAbandonoVisivel(true);
-                  }}
-                  className="nav-btn"
-                  title="Aparelhos não retirados há 15, 30 e 90+ dias com notificação legal"
-                >
-                  <span className="flex items-center gap-2.5">
-                    <Scale size={16} className="shrink-0 opacity-85" />
-                    <span>Anti-Abandono</span>
-                  </span>
-                  {aparelhosRetidos15dCount > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-rose-500/30 text-rose-200 text-[10px] font-extrabold">
-                      {aparelhosRetidos15dCount}
-                    </span>
-                  )}
-                </button>
-              )}
-
-              {podeVenderBalcao && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAbaPrincipal('pdv');
-                    setMenuAtivo(false);
-                  }}
-                  className={`nav-btn ${abaPrincipal === 'pdv' ? 'ativo' : ''}`}
-                >
-                  <span className="flex items-center gap-2.5">
-                    <ShoppingCart size={16} className="shrink-0 opacity-85" />
-                    <span>PDV Balcão</span>
-                  </span>
-                  {totalItensCarrinho > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/25 text-emerald-300 text-[10px] font-extrabold">
-                      {totalItensCarrinho}
-                    </span>
-                  )}
-                </button>
-              )}
-
-              {podeGerenciarGarantias && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAbaPrincipal('garantias');
-                    setMenuAtivo(false);
-                  }}
-                  className={`nav-btn ${abaPrincipal === 'garantias' ? 'ativo' : ''}`}
-                >
-                  <span className="flex items-center gap-2.5">
-                    <ShieldCheck size={16} className="shrink-0 opacity-85" />
-                    <span>Garantias</span>
-                  </span>
-                </button>
-              )}
-
-              {podeGerenciarClientes && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAbaPrincipal('clientes');
-                    setMenuAtivo(false);
-                  }}
-                  className={`nav-btn ${abaPrincipal === 'clientes' ? 'ativo' : ''}`}
-                >
-                  <span className="flex items-center gap-2.5">
-                    <Users size={16} className="shrink-0 opacity-85" />
-                    <span>Clientes</span>
-                  </span>
-                </button>
-              )}
-            </div>
-
-            <div className="nav-section-label mt-2">Estoque & Financeiro</div>
-            <div className="space-y-0.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setAbaPrincipal('estoque');
-                  setMenuAtivo(false);
-                }}
-                className={`nav-btn ${abaPrincipal === 'estoque' ? 'ativo' : ''}`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Package size={16} className="shrink-0 opacity-85" />
-                  <span>Estoque & Peças</span>
-                </span>
-                {pecasBaixasCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-amber-500/25 text-amber-300 text-[10px] font-extrabold">
-                    {pecasBaixasCount}
-                  </span>
-                )}
-              </button>
-
-              {podeGestaoCaixa && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuAtivo(false);
-                    setModalCaixaVisivel(true);
-                  }}
-                  className="nav-btn"
-                >
-                  <span className="flex items-center gap-2.5">
-                    <DollarSign size={16} className="shrink-0 opacity-85" />
-                    <span>Caixa / Turno</span>
-                  </span>
-                  <span
-                    className={`inline-flex items-center gap-1 text-[10px] font-bold ${
-                      sessaoCaixaAtiva ? 'text-emerald-300' : 'text-rose-300'
-                    }`}
-                  >
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        sessaoCaixaAtiva ? 'bg-emerald-400' : 'bg-rose-400'
-                      }`}
-                    />
-                    <span>{sessaoCaixaAtiva ? 'Aberto' : 'Fechado'}</span>
-                  </span>
-                </button>
-              )}
-
-              {podeVerCustoLucro && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuAtivo(false);
-                    setModalCalculadoraPrecoVisivel(true);
-                  }}
-                  className="nav-btn"
-                  title="Calcular preço seguro somando peça, frete, maquininha, comissão e risco de quebra"
-                >
-                  <span className="flex items-center gap-2.5">
-                    <Calculator size={16} className="shrink-0 opacity-85" />
-                    <span>Calc. Preço &amp; Risco</span>
-                  </span>
-                </button>
-              )}
-
-              {podeGerenciarDespesas && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuAtivo(false);
-                    setModalDespesasVisivel(true);
-                  }}
-                  className="nav-btn"
-                >
-                  <span className="flex items-center gap-2.5">
-                    <Receipt size={16} className="shrink-0 opacity-85" />
-                    <span>Despesas</span>
-                  </span>
-                  {despesasPendentesCount > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-rose-500/25 text-rose-300 text-[10px] font-extrabold">
-                      {despesasPendentesCount}
-                    </span>
-                  )}
-                </button>
-              )}
-
-              {podeVerFinanceiro && (
-                <>
+              {grupoMenuAberto === 'atendimento' && (
+                <div className="px-1.5 pb-1.5 pt-0.5 space-y-0.5 border-t border-white/10">
                   <button
                     type="button"
-                    onClick={() => abrirCentralRelatorios('faturamento')}
-                    className="nav-btn"
+                    onClick={() => {
+                      setAbaPrincipal('os');
+                      setMenuAtivo(false);
+                    }}
+                    className={`nav-btn ${abaPrincipal === 'os' ? 'ativo' : ''}`}
                   >
                     <span className="flex items-center gap-2.5">
-                      <PieChart size={16} className="shrink-0 opacity-85" />
-                      <span>Relatórios</span>
+                      <Wrench size={15} className="shrink-0 opacity-85" />
+                      <span>Ordens de Serviço</span>
                     </span>
+                    {osAbertasCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-sky-500/25 text-sky-200 text-[10px] font-extrabold">
+                        {osAbertasCount}
+                      </span>
+                    )}
                   </button>
+
+                  {podeGerenciarOrcamentos && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAbaPrincipal('orcamentos');
+                        setMenuAtivo(false);
+                      }}
+                      className={`nav-btn ${abaPrincipal === 'orcamentos' ? 'ativo' : ''}`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <ClipboardList size={15} className="shrink-0 opacity-85" />
+                        <span>Orçamentos Rápidos</span>
+                      </span>
+                      {orcamentosAbertosCount > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-amber-500/25 text-amber-200 text-[10px] font-extrabold">
+                          {orcamentosAbertosCount}
+                        </span>
+                      )}
+                    </button>
+                  )}
 
                   <button
                     type="button"
                     onClick={() => {
                       setMenuAtivo(false);
-                      setModalGraficosVisivel(true);
+                      setModalAgendaVisivel(true);
                     }}
                     className="nav-btn"
                   >
                     <span className="flex items-center gap-2.5">
-                      <TrendingUp size={16} className="shrink-0 opacity-85" />
-                      <span>Gráficos BI</span>
+                      <CalendarClock size={15} className="shrink-0 opacity-85" />
+                      <span>Agenda &amp; Peças</span>
                     </span>
+                    {agendaPendenciasCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-orange-500/25 text-orange-200 text-[10px] font-extrabold">
+                        {agendaPendenciasCount}
+                      </span>
+                    )}
                   </button>
-                </>
-              )}
 
-              {podeImprimirEtiquetas && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuAtivo(false);
-                    setModalEtiquetasVisivel(true);
-                  }}
-                  className="nav-btn"
-                >
-                  <span className="flex items-center gap-2.5">
-                    <Tag size={16} className="shrink-0 opacity-85" />
-                    <span>Etiquetas</span>
-                  </span>
-                </button>
+                  {podeGerenciarClientes && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuAtivo(false);
+                        setModalAntiAbandonoVisivel(true);
+                      }}
+                      className="nav-btn"
+                      title="Aparelhos não retirados há 15, 30 e 90+ dias com notificação legal"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Scale size={15} className="shrink-0 opacity-85" />
+                        <span>Anti-Abandono</span>
+                      </span>
+                      {aparelhosRetidos15dCount > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-rose-500/30 text-rose-200 text-[10px] font-extrabold">
+                          {aparelhosRetidos15dCount}
+                        </span>
+                      )}
+                    </button>
+                  )}
+
+                  {podeGerenciarGarantias && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAbaPrincipal('garantias');
+                        setMenuAtivo(false);
+                      }}
+                      className={`nav-btn ${abaPrincipal === 'garantias' ? 'ativo' : ''}`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <ShieldCheck size={15} className="shrink-0 opacity-85" />
+                        <span>Garantias</span>
+                      </span>
+                    </button>
+                  )}
+
+                  {podeGerenciarClientes && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAbaPrincipal('clientes');
+                        setMenuAtivo(false);
+                      }}
+                      className={`nav-btn ${abaPrincipal === 'clientes' ? 'ativo' : ''}`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Users size={15} className="shrink-0 opacity-85" />
+                        <span>Clientes</span>
+                      </span>
+                    </button>
+                  )}
+                </div>
               )}
             </div>
+
+            {/* Categoria: PDV, Estoque & Preços */}
+            <div
+              className={`rounded-xl border transition-colors overflow-hidden ${
+                grupoMenuAberto === 'estoque'
+                  ? 'border-emerald-500/40 bg-slate-900/70'
+                  : 'border-white/10 bg-white/[0.03]'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  setGrupoMenuAberto((g) => (g === 'estoque' ? null : 'estoque'))
+                }
+                className="w-full px-2.5 py-2 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-white/[0.04]"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <span className="w-6 h-6 rounded-lg bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0">
+                    <Package size={13} />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-[11.5px] font-extrabold text-slate-100 truncate">
+                      PDV, Estoque &amp; Preços
+                    </span>
+                    <span className="block text-[9.5px] text-slate-400 truncate">
+                      Balcão, Peças, Calculadora, Etiquetas
+                    </span>
+                  </span>
+                </span>
+                <ChevronDown
+                  size={15}
+                  className={`text-slate-400 shrink-0 transition-transform duration-200 ${
+                    grupoMenuAberto === 'estoque' ? 'rotate-180 text-emerald-300' : ''
+                  }`}
+                />
+              </button>
+
+              {grupoMenuAberto === 'estoque' && (
+                <div className="px-1.5 pb-1.5 pt-0.5 space-y-0.5 border-t border-white/10">
+                  {podeVenderBalcao && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAbaPrincipal('pdv');
+                        setMenuAtivo(false);
+                      }}
+                      className={`nav-btn ${abaPrincipal === 'pdv' ? 'ativo' : ''}`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <ShoppingCart size={15} className="shrink-0 opacity-85" />
+                        <span>PDV Balcão</span>
+                      </span>
+                      {totalItensCarrinho > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/25 text-emerald-300 text-[10px] font-extrabold">
+                          {totalItensCarrinho}
+                        </span>
+                      )}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAbaPrincipal('estoque');
+                      setMenuAtivo(false);
+                    }}
+                    className={`nav-btn ${abaPrincipal === 'estoque' ? 'ativo' : ''}`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Package size={15} className="shrink-0 opacity-85" />
+                      <span>Estoque &amp; Peças</span>
+                    </span>
+                    {pecasBaixasCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-amber-500/25 text-amber-300 text-[10px] font-extrabold">
+                        {pecasBaixasCount}
+                      </span>
+                    )}
+                  </button>
+
+                  {podeVerCustoLucro && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuAtivo(false);
+                        setModalCalculadoraPrecoVisivel(true);
+                      }}
+                      className="nav-btn"
+                      title="Calcular preço seguro somando peça, frete, maquininha, comissão e risco de quebra"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Calculator size={15} className="shrink-0 opacity-85" />
+                        <span>Calc. Preço &amp; Risco</span>
+                      </span>
+                    </button>
+                  )}
+
+                  {podeImprimirEtiquetas && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuAtivo(false);
+                        setModalEtiquetasVisivel(true);
+                      }}
+                      className="nav-btn"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Tag size={15} className="shrink-0 opacity-85" />
+                        <span>Etiquetas</span>
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Categoria: Financeiro & Relatórios */}
+            {(podeGestaoCaixa || podeGerenciarDespesas || podeVerFinanceiro) && (
+              <div
+                className={`rounded-xl border transition-colors overflow-hidden ${
+                  grupoMenuAberto === 'financeiro'
+                    ? 'border-amber-500/40 bg-slate-900/70'
+                    : 'border-white/10 bg-white/[0.03]'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() =>
+                    setGrupoMenuAberto((g) => (g === 'financeiro' ? null : 'financeiro'))
+                  }
+                  className="w-full px-2.5 py-2 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-white/[0.04]"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <span className="w-6 h-6 rounded-lg bg-amber-500/20 text-amber-300 flex items-center justify-center shrink-0">
+                      <DollarSign size={13} />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-[11.5px] font-extrabold text-slate-100 truncate">
+                        Financeiro &amp; BI
+                      </span>
+                      <span className="block text-[9.5px] text-slate-400 truncate">
+                        Caixa, Despesas, Relatórios
+                      </span>
+                    </span>
+                  </span>
+                  <ChevronDown
+                    size={15}
+                    className={`text-slate-400 shrink-0 transition-transform duration-200 ${
+                      grupoMenuAberto === 'financeiro' ? 'rotate-180 text-amber-300' : ''
+                    }`}
+                  />
+                </button>
+
+                {grupoMenuAberto === 'financeiro' && (
+                  <div className="px-1.5 pb-1.5 pt-0.5 space-y-0.5 border-t border-white/10">
+                    {podeGestaoCaixa && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuAtivo(false);
+                          setModalCaixaVisivel(true);
+                        }}
+                        className="nav-btn"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <DollarSign size={15} className="shrink-0 opacity-85" />
+                          <span>Caixa / Turno</span>
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 text-[10px] font-bold ${
+                            sessaoCaixaAtiva ? 'text-emerald-300' : 'text-rose-300'
+                          }`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              sessaoCaixaAtiva ? 'bg-emerald-400' : 'bg-rose-400'
+                            }`}
+                          />
+                          <span>{sessaoCaixaAtiva ? 'Aberto' : 'Fechado'}</span>
+                        </span>
+                      </button>
+                    )}
+
+                    {podeGerenciarDespesas && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuAtivo(false);
+                          setModalDespesasVisivel(true);
+                        }}
+                        className="nav-btn"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Receipt size={15} className="shrink-0 opacity-85" />
+                          <span>Despesas</span>
+                        </span>
+                        {despesasPendentesCount > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-rose-500/25 text-rose-300 text-[10px] font-extrabold">
+                            {despesasPendentesCount}
+                          </span>
+                        )}
+                      </button>
+                    )}
+
+                    {podeVerFinanceiro && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => abrirCentralRelatorios('faturamento')}
+                          className="nav-btn"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <PieChart size={15} className="shrink-0 opacity-85" />
+                            <span>Relatórios</span>
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMenuAtivo(false);
+                            setModalGraficosVisivel(true);
+                          }}
+                          className="nav-btn"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <TrendingUp size={15} className="shrink-0 opacity-85" />
+                            <span>Gráficos BI</span>
+                          </span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Categoria: Pagamentos & Fiscal */}
+            {podeConfigurar && (() => {
+              const qtdPagamentosAtivos = [
+                Boolean(configFiscal.habilitado),
+                Boolean(config.chavePix?.trim()),
+                isPixOnlinePronto(configPixOnline),
+                Boolean(configDisplayPix?.ativo),
+                isMaquininhaPronta(configMaquininha),
+              ].filter(Boolean).length;
+
+              return (
+                <div
+                  className={`rounded-xl border transition-colors overflow-hidden ${
+                    grupoMenuAberto === 'pagamentos'
+                      ? 'border-teal-500/40 bg-slate-900/70'
+                      : 'border-white/10 bg-white/[0.03]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setGrupoMenuAberto((g) => (g === 'pagamentos' ? null : 'pagamentos'))
+                    }
+                    className="w-full px-2.5 py-2 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-white/[0.04]"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span className="w-6 h-6 rounded-lg bg-teal-500/20 text-teal-300 flex items-center justify-center shrink-0">
+                        <Wallet size={13} />
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-[11.5px] font-extrabold text-slate-100 truncate">
+                          Pagamentos &amp; Fiscal
+                        </span>
+                        <span className="block text-[9.5px] text-slate-400 truncate">
+                          NFC-e, PIX, Maquininha, Display
+                        </span>
+                      </span>
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {qtdPagamentosAtivos > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/25 text-emerald-300 text-[9.5px] font-extrabold">
+                          {qtdPagamentosAtivos}
+                        </span>
+                      )}
+                      <ChevronDown
+                        size={15}
+                        className={`text-slate-400 transition-transform duration-200 ${
+                          grupoMenuAberto === 'pagamentos' ? 'rotate-180 text-teal-300' : ''
+                        }`}
+                      />
+                    </div>
+                  </button>
+
+                  {grupoMenuAberto === 'pagamentos' && (
+                    <div className="px-1.5 pb-1.5 pt-0.5 space-y-0.5 border-t border-white/10">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuAtivo(false);
+                          setModalCentralPagamentosVisivel(true);
+                        }}
+                        className="nav-btn"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Wallet size={15} className="shrink-0 text-emerald-400" />
+                          <span>Central Pagamentos</span>
+                        </span>
+                        {qtdPagamentosAtivos > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/25 text-emerald-300 text-[9.5px] font-extrabold">
+                            {qtdPagamentosAtivos} ativo{qtdPagamentosAtivos > 1 ? 's' : ''}
+                          </span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuAtivo(false);
+                          setAbaConfigInicial('fiscal');
+                          setModalConfigVisivel(true);
+                        }}
+                        className="nav-btn"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Receipt size={15} className="shrink-0 text-sky-400" />
+                          <span>NFC-e (Focus / Nuvem)</span>
+                        </span>
+                        {configFiscal.habilitado && (
+                          <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuAtivo(false);
+                          setAbaConfigInicial('fiscal');
+                          setModalConfigVisivel(true);
+                        }}
+                        className="nav-btn"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <QrCode size={15} className="shrink-0 text-emerald-400" />
+                          <span>Chave PIX da Loja</span>
+                        </span>
+                        {Boolean(config.chavePix?.trim()) && (
+                          <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuAtivo(false);
+                          setModalConfigPixOnlineAberto(true);
+                        }}
+                        className="nav-btn"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Zap size={15} className="shrink-0 text-teal-400" />
+                          <span>PIX Automático</span>
+                        </span>
+                        {isPixOnlinePronto(configPixOnline) && (
+                          <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuAtivo(false);
+                          setModalConfigMaquininhaAberto(true);
+                        }}
+                        className="nav-btn"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <CreditCard size={15} className="shrink-0 text-indigo-400" />
+                          <span>Maquininha (Point/Stone)</span>
+                        </span>
+                        {isMaquininhaPronta(configMaquininha) && (
+                          <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuAtivo(false);
+                          setModalConfigDisplayPixAberto(true);
+                        }}
+                        className="nav-btn"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Monitor size={15} className="shrink-0 text-amber-400" />
+                          <span>Display PIX Balcão</span>
+                        </span>
+                        {Boolean(configDisplayPix?.ativo) && (
+                          <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* Categoria: Sistema, Equipe & Segurança */}
+            {podeConfigurar && (
+              <div
+                className={`rounded-xl border transition-colors overflow-hidden ${
+                  grupoMenuAberto === 'config'
+                    ? 'border-slate-500/50 bg-slate-900/70'
+                    : 'border-white/10 bg-white/[0.03]'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() =>
+                    setGrupoMenuAberto((g) => (g === 'config' ? null : 'config'))
+                  }
+                  className="w-full px-2.5 py-2 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-white/[0.04]"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <span className="w-6 h-6 rounded-lg bg-slate-500/25 text-slate-200 flex items-center justify-center shrink-0">
+                      <Settings size={13} />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-[11.5px] font-extrabold text-slate-100 truncate">
+                        Sistema &amp; Equipe
+                      </span>
+                      <span className="block text-[9.5px] text-slate-400 truncate">
+                        Loja, Termos, Permissões, Segurança
+                      </span>
+                    </span>
+                  </span>
+                  <ChevronDown
+                    size={15}
+                    className={`text-slate-400 shrink-0 transition-transform duration-200 ${
+                      grupoMenuAberto === 'config' ? 'rotate-180 text-slate-200' : ''
+                    }`}
+                  />
+                </button>
+
+                {grupoMenuAberto === 'config' && (
+                  <div className="px-1.5 pb-1.5 pt-0.5 space-y-0.5 border-t border-white/10">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuAtivo(false);
+                        setAbaConfigInicial('loja');
+                        setModalConfigVisivel(true);
+                      }}
+                      className="nav-btn"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Store size={15} className="shrink-0 opacity-85" />
+                        <span>Dados da Loja &amp; Logo</span>
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuAtivo(false);
+                        setAbaConfigInicial('termos');
+                        setModalConfigVisivel(true);
+                      }}
+                      className="nav-btn"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <ShieldCheck size={15} className="shrink-0 opacity-85" />
+                        <span>Garantia &amp; Termos OS</span>
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuAtivo(false);
+                        setAbaConfigInicial('equipe');
+                        setModalConfigVisivel(true);
+                      }}
+                      className="nav-btn"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Users size={15} className="shrink-0 opacity-85" />
+                        <span>Equipe &amp; Conta da Loja</span>
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuAtivo(false);
+                        setAbaConfigInicial('seguranca');
+                        setModalConfigVisivel(true);
+                      }}
+                      className="nav-btn"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Settings size={15} className="shrink-0 opacity-85" />
+                        <span>Segurança &amp; Sessões</span>
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </nav>
 
           {/* Rodapé Compacto do Menu Retrátil */}
@@ -3525,6 +3889,38 @@ export default function App() {
         onConfigAtualizada={(cfg) => {
           setConfigDisplayPix(cfg);
           mostrarToast('Display PIX de Balcão atualizado!');
+        }}
+      />
+
+      <CentralPagamentosFiscalModal
+        visivel={podeConfigurar && modalCentralPagamentosVisivel}
+        onFechar={() => setModalCentralPagamentosVisivel(false)}
+        config={config}
+        configFiscal={configFiscal}
+        configPixOnline={configPixOnline}
+        configDisplayPix={configDisplayPix}
+        configMaquininha={configMaquininha}
+        onAbrirFiscal={() => {
+          setModalCentralPagamentosVisivel(false);
+          setAbaConfigInicial('fiscal');
+          setModalConfigVisivel(true);
+        }}
+        onAbrirChavePix={() => {
+          setModalCentralPagamentosVisivel(false);
+          setAbaConfigInicial('fiscal');
+          setModalConfigVisivel(true);
+        }}
+        onAbrirPixOnline={() => {
+          setModalCentralPagamentosVisivel(false);
+          setModalConfigPixOnlineAberto(true);
+        }}
+        onAbrirDisplayPix={() => {
+          setModalCentralPagamentosVisivel(false);
+          setModalConfigDisplayPixAberto(true);
+        }}
+        onAbrirMaquininha={() => {
+          setModalCentralPagamentosVisivel(false);
+          setModalConfigMaquininhaAberto(true);
         }}
       />
 
