@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Minus, Plus, ShoppingCart, Trash2, Users } from 'lucide-react';
 import { Cliente, ConfigAssistencia, FormaPagamento, ItemCarrinho } from '../types';
 import { formatarMoeda } from '../utils/formatters';
@@ -8,7 +8,8 @@ import { CobrancaPixOnlineBox } from './CobrancaPixOnlineBox';
 import { CobrancaMaquininhaBox } from './CobrancaMaquininhaBox';
 import { ConfigPixOnline, isPixOnlinePronto } from '../lib/pixOnlineClient';
 import { ConfigMaquininha, isMaquininhaPronta, suportaFormaNaMaquininha } from '../lib/maquininhaClient';
-import { ConfigDisplayPix } from '../lib/displayPixClient';
+import { ConfigDisplayPix, limparDisplayPix, publicarPixNoDisplay } from '../lib/displayPixClient';
+import { gerarPayloadPix } from '../utils/pixUtils';
 
 interface CaixaPdvLateralPanelProps {
   carrinho: ItemCarrinho[];
@@ -17,6 +18,7 @@ interface CaixaPdvLateralPanelProps {
   sessaoCaixaAberta: boolean;
   podeDarDesconto: boolean;
   lojaId?: string;
+  nfceHabilitada?: boolean;
   configPixOnline?: ConfigPixOnline | null;
   configMaquininha?: ConfigMaquininha | null;
   configDisplayPix?: ConfigDisplayPix | null;
@@ -35,15 +37,16 @@ interface CaixaPdvLateralPanelProps {
     valorRecebido?: number;
     troco?: number;
     cpfNaNota?: string;
+    emitirNfce?: boolean;
   }) => boolean;
 }
 
-const FORMAS: { id: FormaPagamento; label: string }[] = [
-  { id: 'pix', label: 'PIX' },
-  { id: 'dinheiro', label: 'Dinheiro' },
-  { id: 'cartao_credito', label: 'Crédito' },
-  { id: 'cartao_debito', label: 'Débito' },
-  { id: 'fiado', label: 'Fiado' },
+const FORMAS: { id: FormaPagamento; label: string; icon: string }[] = [
+  { id: 'pix', label: 'PIX', icon: '📱' },
+  { id: 'dinheiro', label: 'Dinheiro', icon: '💵' },
+  { id: 'cartao_credito', label: 'Crédito', icon: '💳' },
+  { id: 'cartao_debito', label: 'Débito', icon: '🏧' },
+  { id: 'fiado', label: 'Fiado', icon: '📒' },
 ];
 
 export const CaixaPdvLateralPanel: React.FC<CaixaPdvLateralPanelProps> = ({
@@ -53,6 +56,7 @@ export const CaixaPdvLateralPanel: React.FC<CaixaPdvLateralPanelProps> = ({
   sessaoCaixaAberta,
   podeDarDesconto,
   lojaId,
+  nfceHabilitada = false,
   configPixOnline,
   configMaquininha,
   configDisplayPix,
@@ -108,6 +112,59 @@ export const CaixaPdvLateralPanel: React.FC<CaixaPdvLateralPanelProps> = ({
       .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
   }, [clientes, buscaClienteFiado]);
 
+  const [emitirNfce, setEmitirNfce] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!configDisplayPix?.ativo || !lojaId) return;
+    if (isPixOnlinePronto(configPixOnline)) return;
+
+    if (formaPagamento === 'pix' && carrinho.length > 0 && total > 0 && config.chavePix?.trim()) {
+      const valorPix = dividirPessoas > 1 ? Number((total / dividirPessoas).toFixed(2)) : total;
+      const t = window.setTimeout(() => {
+        const payload = gerarPayloadPix({
+          chavePix: config.chavePix,
+          nomeRecebedor: configDisplayPix.nomeExibicao || config.nome || 'Assistencia',
+          cidadeRecebedor: config.cidade || 'BRASIL',
+          valor: valorPix,
+          txid: 'PDVBALCAO',
+        });
+        if (payload) {
+          void publicarPixNoDisplay({
+            lojaId,
+            valor: valorPix,
+            payloadPix: payload,
+            nomeLoja: configDisplayPix.nomeExibicao || config.nome || 'Assistencia',
+            txid: 'PDVBALCAO',
+            usarNuvem: Boolean(configDisplayPix.displayToken),
+          });
+        }
+      }, 350);
+      return () => window.clearTimeout(t);
+    }
+
+    const tLimpar = window.setTimeout(() => {
+      void limparDisplayPix({
+        lojaId,
+        nomeLoja: configDisplayPix.nomeExibicao || config.nome || 'Assistencia',
+        usarNuvem: Boolean(configDisplayPix.displayToken),
+      });
+    }, 300);
+    return () => window.clearTimeout(tLimpar);
+  }, [
+    configDisplayPix?.ativo,
+    configDisplayPix?.nomeExibicao,
+    configDisplayPix?.displayToken,
+    configPixOnline,
+    lojaId,
+    formaPagamento,
+    carrinho.length,
+    total,
+    dividirPessoas,
+    config.chavePix,
+    config.nome,
+    config.cidade,
+  ]);
+
   const handleFinalizar = () => {
     const ok = onFinalizarVenda({
       formaPagamento,
@@ -116,6 +173,7 @@ export const CaixaPdvLateralPanel: React.FC<CaixaPdvLateralPanelProps> = ({
       valorRecebido: formaPagamento === 'dinheiro' ? recebido || total : undefined,
       troco: formaPagamento === 'dinheiro' ? troco : undefined,
       cpfNaNota: cpfNaNota.trim() || undefined,
+      emitirNfce: nfceHabilitada ? emitirNfce : undefined,
     });
     if (ok) {
       setDescontoStr('');
@@ -183,7 +241,12 @@ export const CaixaPdvLateralPanel: React.FC<CaixaPdvLateralPanelProps> = ({
               className="bg-white border border-slate-200 rounded-xl p-2.5 space-y-1.5"
             >
               <div className="flex items-start justify-between gap-2">
-                <div className="text-xs font-bold text-slate-900 leading-snug">{it.nome}</div>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-slate-900 leading-snug">{it.nome}</div>
+                  <div className="text-[10.5px] text-slate-500 font-semibold">
+                    {it.quantidade} × {formatarMoeda(it.preco_unitario)}
+                  </div>
+                </div>
                 <button
                   type="button"
                   onClick={() => onRemoverItem(it.id)}
@@ -275,13 +338,14 @@ export const CaixaPdvLateralPanel: React.FC<CaixaPdvLateralPanelProps> = ({
                 key={f.id}
                 type="button"
                 onClick={() => setFormaPagamento(f.id)}
-                className={`py-1.5 px-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                className={`py-1.5 px-1.5 rounded-lg text-[11px] font-bold border cursor-pointer inline-flex items-center justify-center gap-1 ${
                   formaPagamento === f.id
                     ? 'bg-sky-600 text-white border-sky-600'
                     : 'bg-slate-50 text-slate-700 border-slate-200'
                 }`}
               >
-                {f.label}
+                <span>{f.icon}</span>
+                <span>{f.label}</span>
               </button>
             ))}
           </div>
@@ -431,6 +495,18 @@ export const CaixaPdvLateralPanel: React.FC<CaixaPdvLateralPanelProps> = ({
               <span>Valor por pessoa ({dividirPessoas}x):</span>
               <span>{formatarMoeda(total / dividirPessoas)}</span>
             </div>
+          )}
+
+          {nfceHabilitada && (
+            <label className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-sky-50/70 border border-sky-200 text-[11px] font-bold text-sky-900 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={emitirNfce}
+                onChange={(e) => setEmitirNfce(e.target.checked)}
+                className="accent-sky-600"
+              />
+              <span>Emitir NFC-e automaticamente ao finalizar</span>
+            </label>
           )}
 
           <div className="pt-1 border-t border-slate-200 space-y-0.5">

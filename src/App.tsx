@@ -3207,6 +3207,7 @@ export default function App() {
                     sessaoCaixaAberta={Boolean(sessaoCaixaAtiva)}
                     podeDarDesconto={membroAtivo.permissoes.dar_desconto}
                     lojaId={sessaoNuvem?.lojaId || obterLojaIdAtual()}
+                    nfceHabilitada={configFiscal.habilitado}
                     configPixOnline={configPixOnline}
                     configMaquininha={configMaquininha}
                     configDisplayPix={configDisplayPix}
@@ -3571,6 +3572,7 @@ export default function App() {
                 sessaoCaixaAberta={Boolean(sessaoCaixaAtiva)}
                 podeDarDesconto={membroAtivo.permissoes.dar_desconto}
                 lojaId={sessaoNuvem?.lojaId || obterLojaIdAtual()}
+                nfceHabilitada={configFiscal.habilitado}
                 configPixOnline={configPixOnline}
                 configMaquininha={configMaquininha}
                 configDisplayPix={configDisplayPix}

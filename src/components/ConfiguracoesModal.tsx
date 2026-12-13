@@ -776,6 +776,20 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
                   />
                 </div>
               </div>
+
+              <div className="flex justify-end pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSalvarConfig(formConfig);
+                    setAvisoSalvo('Chave PIX da loja salva!');
+                    setTimeout(() => setAvisoSalvo(''), 2500);
+                  }}
+                  className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer"
+                >
+                  💾 Salvar Chave PIX
+                </button>
+              </div>
             </div>
 
             {/* Card 2: Configuração Fiscal (NFC-e — Focus NFe & Nuvem Fiscal) */}
@@ -1070,39 +1084,52 @@ export const ConfiguracoesModal: React.FC<ConfiguracoesModalProps> = ({
                       : `Pendências: ${pr.pendencias.join(' • ')}`;
                   })()}
                 </div>
-                <button
-                  type="button"
-                  disabled={testandoFiscal}
-                  onClick={async () => {
-                    setTestandoFiscal(true);
-                    setResTesteFiscal(null);
-                    try {
-                      const res = await testarConexaoFiscal(
-                        formConfig.cnpjOuCpf,
-                        formFiscal,
-                        sessaoNuvem?.lojaId
-                      );
-                      if (res.sucesso && res.aviso) {
-                        setResTesteFiscal({ tipo: 'aviso', texto: res.aviso });
-                      } else if (res.sucesso) {
-                        setResTesteFiscal({
-                          tipo: 'ok',
-                          texto: res.mensagem || 'Conexão validada com sucesso na API Fiscal!',
-                        });
-                      } else {
-                        setResTesteFiscal({
-                          tipo: 'erro',
-                          texto: res.erro || 'Não foi possível validar as credenciais fiscais.',
-                        });
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={testandoFiscal}
+                    onClick={async () => {
+                      setTestandoFiscal(true);
+                      setResTesteFiscal(null);
+                      try {
+                        const res = await testarConexaoFiscal(
+                          formConfig.cnpjOuCpf,
+                          formFiscal,
+                          sessaoNuvem?.lojaId
+                        );
+                        if (res.sucesso && res.aviso) {
+                          setResTesteFiscal({ tipo: 'aviso', texto: res.aviso });
+                        } else if (res.sucesso) {
+                          setResTesteFiscal({
+                            tipo: 'ok',
+                            texto: res.mensagem || 'Conexão validada com sucesso na API Fiscal!',
+                          });
+                        } else {
+                          setResTesteFiscal({
+                            tipo: 'erro',
+                            texto: res.erro || 'Não foi possível validar as credenciais fiscais.',
+                          });
+                        }
+                      } finally {
+                        setTestandoFiscal(false);
                       }
-                    } finally {
-                      setTestandoFiscal(false);
-                    }
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
-                >
-                  {testandoFiscal ? 'Testando...' : '🔍 Testar Conexão Focus / Nuvem Fiscal'}
-                </button>
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                  >
+                    {testandoFiscal ? 'Testando...' : '🔍 Testar Conexão Focus / Nuvem Fiscal'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSalvarConfigFiscal?.(formFiscal);
+                      setAvisoSalvo('Configuração Fiscal NFC-e salva!');
+                      setTimeout(() => setAvisoSalvo(''), 2500);
+                    }}
+                    className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    💾 Salvar Config. Fiscal
+                  </button>
+                </div>
               </div>
 
               {resTesteFiscal && (
