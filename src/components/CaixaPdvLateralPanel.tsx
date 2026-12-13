@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Minus, Plus, ShoppingCart, Trash2, Users } from 'lucide-react';
+import { Minus, Package, Plus, ShoppingCart, Trash2, Users } from 'lucide-react';
 import { Cliente, ConfigAssistencia, FormaPagamento, ItemCarrinho } from '../types';
 import { formatarMoeda } from '../utils/formatters';
 import { mascaraCpfCnpj } from '../lib/mascaras';
@@ -30,6 +30,7 @@ interface CaixaPdvLateralPanelProps {
   onAbrirConfigPix?: () => void;
   onAbrirConfigPixOnline?: () => void;
   onAbrirConfigMaquininha?: () => void;
+  obterFotoProduto?: (estoqueItemId?: string, codigo?: string) => string | undefined;
   onFinalizarVenda: (dados: {
     formaPagamento: FormaPagamento;
     clienteId?: string;
@@ -68,6 +69,7 @@ export const CaixaPdvLateralPanel: React.FC<CaixaPdvLateralPanelProps> = ({
   onAbrirConfigPix,
   onAbrirConfigPixOnline,
   onAbrirConfigMaquininha,
+  obterFotoProduto,
   onFinalizarVenda,
 }) => {
   const [formaPagamento, setFormaPagamento] = useState<FormaPagamento>('pix');
@@ -77,7 +79,7 @@ export const CaixaPdvLateralPanel: React.FC<CaixaPdvLateralPanelProps> = ({
   const [valorRecebidoStr, setValorRecebidoStr] = useState<string>('');
   const [clienteId, setClienteId] = useState<string>('');
   const [buscaClienteFiado, setBuscaClienteFiado] = useState<string>('');
-  const [mostrarQrPix, setMostrarQrPix] = useState<boolean>(true);
+  const [mostrarQrPix, setMostrarQrPix] = useState<boolean>(false);
   const [dividirPessoas, setDividirPessoas] = useState<number>(1);
   const [cpfNaNota, setCpfNaNota] = useState<string>('');
 
@@ -235,50 +237,68 @@ export const CaixaPdvLateralPanel: React.FC<CaixaPdvLateralPanelProps> = ({
             </p>
           </div>
         ) : (
-          carrinho.map((it) => (
-            <div
-              key={it.id}
-              className="bg-white border border-slate-200 rounded-xl p-2.5 space-y-1.5"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-slate-900 leading-snug">{it.nome}</div>
-                  <div className="text-[10.5px] text-slate-500 font-semibold">
-                    {it.quantidade} × {formatarMoeda(it.preco_unitario)}
+          carrinho.map((it) => {
+            const foto = obterFotoProduto?.(it.estoqueItemId, it.codigo);
+            return (
+              <div
+                key={it.id}
+                className="bg-white border border-slate-200 rounded-xl p-2.5 space-y-1.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {foto ? (
+                      <img
+                        src={foto}
+                        alt={it.nome}
+                        className="w-10 h-10 rounded-lg object-cover border border-slate-200 bg-slate-50 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 text-slate-400 flex items-center justify-center shrink-0">
+                        <Package size={16} />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900 leading-snug line-clamp-2">
+                        {it.nome}
+                      </div>
+                      <div className="text-[10.5px] text-slate-500 font-semibold">
+                        {it.quantidade} × {formatarMoeda(it.preco_unitario)}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onRemoverItem(it.id)}
+                    className="text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-1 border border-slate-200 rounded-lg bg-slate-50 px-1 py-0.5">
+                    <button
+                      type="button"
+                      onClick={() => onAlterarQuantidade(it.id, it.quantidade - 1)}
+                      className="w-5 h-5 flex items-center justify-center text-slate-700 cursor-pointer"
+                    >
+                      <Minus size={12} />
+                    </button>
+                    <span className="px-2 text-xs font-extrabold">{it.quantidade}</span>
+                    <button
+                      type="button"
+                      onClick={() => onAlterarQuantidade(it.id, it.quantidade + 1)}
+                      className="w-5 h-5 flex items-center justify-center text-slate-700 cursor-pointer"
+                    >
+                      <Plus size={12} />
+                    </button>
+                  </div>
+                  <div className="text-xs font-black text-slate-900">
+                    {formatarMoeda(it.subtotal)}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onRemoverItem(it.id)}
-                  className="text-slate-400 hover:text-red-600 cursor-pointer"
-                >
-                  <Trash2 size={13} />
-                </button>
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <div className="inline-flex items-center gap-1 border border-slate-200 rounded-lg bg-slate-50 px-1 py-0.5">
-                  <button
-                    type="button"
-                    onClick={() => onAlterarQuantidade(it.id, it.quantidade - 1)}
-                    className="w-5 h-5 flex items-center justify-center text-slate-700 cursor-pointer"
-                  >
-                    <Minus size={12} />
-                  </button>
-                  <span className="px-2 text-xs font-extrabold">{it.quantidade}</span>
-                  <button
-                    type="button"
-                    onClick={() => onAlterarQuantidade(it.id, it.quantidade + 1)}
-                    className="w-5 h-5 flex items-center justify-center text-slate-700 cursor-pointer"
-                  >
-                    <Plus size={12} />
-                  </button>
-                </div>
-                <div className="text-xs font-black text-slate-900">
-                  {formatarMoeda(it.subtotal)}
-                </div>
-              </div>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
 

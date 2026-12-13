@@ -103,7 +103,7 @@ export const CupomVendaModal: React.FC<CupomVendaModalProps> = ({
   return (
     <div className="modal-overlay" onClick={onFechar}>
       <div
-        className="modal-container max-w-lg max-h-[92vh] overflow-y-auto space-y-3"
+        className="modal-container max-w-3xl max-h-[92vh] overflow-y-auto space-y-3"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-slate-200 pb-2">
@@ -142,12 +142,13 @@ export const CupomVendaModal: React.FC<CupomVendaModalProps> = ({
           </button>
         </div>
 
-        <div className="flex justify-center">
-          <div
-            id="area-cupom-venda"
-            className="cupom-termico-box"
-            style={{ width: larguraBobina === '58mm' ? '265px' : '336px' }}
-          >
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+          <div className="flex justify-center">
+            <div
+              id="area-cupom-venda"
+              className="cupom-termico-box"
+              style={{ width: larguraBobina === '58mm' ? '265px' : '336px' }}
+            >
             <div className="text-center">
               <h4 className="font-black text-sm uppercase">{config.nome}</h4>
               {config.cnpjOuCpf && <p>CNPJ/CPF: {config.cnpjOuCpf}</p>}
@@ -216,25 +217,7 @@ export const CupomVendaModal: React.FC<CupomVendaModalProps> = ({
           </div>
         </div>
 
-        {/* Bloco PIX QR Code + Copia e Cola sempre visível quando pagamento for PIX */}
-        {venda.formaPagamento === 'pix' && (
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-1.5 text-xs font-extrabold text-teal-900">
-              <QrCode size={14} />
-              <span>Pagamento PIX — QR Code &amp; Copia e Cola</span>
-            </div>
-            <PixQrCodeBox
-              chavePix={config.chavePix}
-              nomeRecebedor={config.nome}
-              cidadeRecebedor={config.cidade}
-              valor={venda.valorTotal}
-              txid={venda.osNumero ? `OS${venda.osNumero}` : `V${venda.numeroVenda}`}
-              compacto
-              onAbrirConfigPix={onAbrirConfigPix}
-            />
-          </div>
-        )}
-
+          <div className="space-y-3">
         {/* Bloco NFC-e / Fiscal */}
         <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -516,6 +499,8 @@ export const CupomVendaModal: React.FC<CupomVendaModalProps> = ({
             {copiadoTexto ? <Check size={14} className="text-emerald-700" /> : <Copy size={14} />}
             <span>{copiadoTexto ? 'Comprovante Copiado!' : 'Copiar Comprovante'}</span>
           </button>
+        </div>
+          </div>
         </div>
       </div>
     </div>

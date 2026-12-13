@@ -3217,6 +3217,14 @@ export default function App() {
                     onAbrirConfigMaquininha={
                       podeConfigurar ? () => setModalConfigMaquininhaAberto(true) : undefined
                     }
+                    obterFotoProduto={(estoqueItemId, codigo) => {
+                      const prod = estoque.find(
+                        (e) =>
+                          (estoqueItemId && e.id === estoqueItemId) ||
+                          (codigo && e.codigo === codigo)
+                      );
+                      return (prod && obterFotoCache(prod.id)) || prod?.foto || undefined;
+                    }}
                     onAlterarQuantidade={(id, novaQtd) => {
                       if (novaQtd <= 0) {
                         setCarrinho((prev) => prev.filter((c) => c.id !== id));
@@ -3582,6 +3590,14 @@ export default function App() {
                 onAbrirConfigMaquininha={
                   podeConfigurar ? () => setModalConfigMaquininhaAberto(true) : undefined
                 }
+                obterFotoProduto={(estoqueItemId, codigo) => {
+                  const prod = estoque.find(
+                    (e) =>
+                      (estoqueItemId && e.id === estoqueItemId) ||
+                      (codigo && e.codigo === codigo)
+                  );
+                  return (prod && obterFotoCache(prod.id)) || prod?.foto || undefined;
+                }}
                 onAlterarQuantidade={(id, novaQtd) => {
                   if (novaQtd <= 0) setCarrinho((prev) => prev.filter((c) => c.id !== id));
                   else
