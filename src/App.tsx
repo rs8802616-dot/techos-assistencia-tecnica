@@ -490,6 +490,18 @@ export default function App() {
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const fotosSincronizadasRef = useRef<Set<string>>(new Set());
+
+  const sincronizarEstoqueImediatoNuvem = (novoEstoque: ItemEstoque[]) => {
+    const lojaAlvo = sessaoNuvem?.lojaId || obterLojaIdAtual();
+    if (!cloudSyncAtivo() || !lojaAlvo) return;
+    const ehAdminNuvem = ['master', 'admin', 'admin_loja', 'dono'].includes(
+      String(sessaoNuvem?.role || '').toLowerCase()
+    );
+    void sincronizarColecaoNuvem(lojaAlvo, 'estoque', novoEstoque, {
+      permitirRemocao: ehAdminNuvem,
+    }).catch(() => {});
+  };
 
   const sincronizarEstadoAtualNuvem = async (lojaOverride?: string) => {
     const lojaAlvo = lojaOverride || sessaoNuvem?.lojaId || obterLojaIdAtual();
@@ -541,7 +553,9 @@ export default function App() {
       const resultados = await Promise.allSettled(tarefas);
       const imagensLocais = await carregarTodasImagensIndexedDB();
       for (const [fotoId, dataUrl] of Object.entries(imagensLocais)) {
+        if (fotosSincronizadasRef.current.has(fotoId)) continue;
         await salvarFotoMidiaNuvem(lojaAlvo, fotoId, dataUrl);
+        fotosSincronizadasRef.current.add(fotoId);
       }
       const todasFalharam =
         resultados.length > 0 && resultados.every((r) => r.status === 'rejected');
@@ -572,7 +586,30 @@ export default function App() {
         }
         if (remotos.clientes.length > 0) setClientes(remotos.clientes);
         if (remotos.estoque.length > 0) {
-          setEstoque(preencherFotosPadraoEstoque(remotos.estoque));
+          let localMaisNovoDetectado = false;
+          setEstoque((prevLocal) => {
+            const mapaLocal = new Map(prevLocal.map((it) => [it.id, it]));
+            const mesclado = remotos.estoque.map((rem) => {
+              const loc = mapaLocal.get(rem.id);
+              if (
+                loc &&
+                loc.atualizadoEm &&
+                rem.atualizadoEm &&
+                loc.atualizadoEm.length > 10 &&
+                loc.atualizadoEm > rem.atualizadoEm
+              ) {
+                localMaisNovoDetectado = true;
+                return loc;
+              }
+              return rem;
+            });
+            return preencherFotosPadraoEstoque(mesclado);
+          });
+          if (localMaisNovoDetectado) {
+            window.setTimeout(() => {
+              void sincronizarEstadoAtualNuvem(sessao.lojaId);
+            }, 350);
+          }
         }
         if (remotos.ordens.length > 0) setOrdens(remotos.ordens);
         if (remotos.orcamentos.length > 0) setOrcamentos(remotos.orcamentos);
@@ -758,7 +795,7 @@ export default function App() {
     if (!sessaoNuvem || !cloudSyncAtivo() || hidratandoNuvemRef.current) return;
     const timer = window.setTimeout(() => {
       void sincronizarEstadoAtualNuvem(sessaoNuvem.lojaId);
-    }, 1400);
+    }, 350);
     return () => window.clearTimeout(timer);
   }, [
     sessaoNuvem,
@@ -1040,9 +1077,14 @@ export default function App() {
 
   // Handlers de Estoque
   const handleSalvarItemEstoque = (item: ItemEstoque) => {
+    const itemAtualizado = { ...item, atualizadoEm: new Date().toISOString() };
     setEstoque((prev) => {
-      const existe = prev.some((e) => e.id === item.id);
-      return existe ? prev.map((e) => (e.id === item.id ? item : e)) : [item, ...prev];
+      const existe = prev.some((e) => e.id === itemAtualizado.id);
+      const proximo = existe
+        ? prev.map((e) => (e.id === itemAtualizado.id ? itemAtualizado : e))
+        : [itemAtualizado, ...prev];
+      sincronizarEstoqueImediatoNuvem(proximo);
+      return proximo;
     });
     setModalCadastroItem(false);
     setItemEstoqueEdicao(null);
@@ -1057,13 +1099,20 @@ export default function App() {
     }
     if (!window.confirm('Deseja excluir este item do estoque?')) return;
     if (ehAdminAtivo) {
-      setEstoque((prev) => prev.filter((e) => e.id !== id));
+      setEstoque((prev) => {
+        const proximo = prev.filter((e) => e.id !== id);
+        sincronizarEstoqueImediatoNuvem(proximo);
+        return proximo;
+      });
     } else {
-      setEstoque((prev) =>
-        prev.map((e) =>
-          e.id === id ? { ...e, ativo: false, atualizadoEm: obterDataLocalISO() } : e
-        )
-      );
+      const agoraSyncIso = new Date().toISOString();
+      setEstoque((prev) => {
+        const proximo = prev.map((e) =>
+          e.id === id ? { ...e, ativo: false, atualizadoEm: agoraSyncIso } : e
+        );
+        sincronizarEstoqueImediatoNuvem(proximo);
+        return proximo;
+      });
     }
     setModalCadastroItem(false);
     setItemEstoqueEdicao(null);
@@ -1074,7 +1123,14 @@ export default function App() {
     entradas: EntradaReposicaoEstoque[],
     fornecedorGeral: string
   ) => {
-    setEstoque((prev) => aplicarEntradaLoteEstoque(prev, entradas));
+    const agoraSyncIso = new Date().toISOString();
+    setEstoque((prev) => {
+      const proximo = aplicarEntradaLoteEstoque(prev, entradas).map((it) =>
+        entradas.some((e) => e.estoqueItemId === it.id) ? { ...it, atualizadoEm: agoraSyncIso } : it
+      );
+      sincronizarEstoqueImediatoNuvem(proximo);
+      return proximo;
+    });
     setModalReposicaoVisivel(false);
     tocarSomSucesso(config.somAtivo);
     registrarLog(
@@ -1533,18 +1589,21 @@ export default function App() {
     const valorTotal = Number(Math.max(0, subtotal - desconto).toFixed(2));
 
     const hojeIso = obterDataLocalISO();
-    setEstoque((prev) =>
-      prev.map((item) => {
+    const agoraSyncIso = new Date().toISOString();
+    setEstoque((prev) => {
+      const proximo = prev.map((item) => {
         if (item.estoqueIlimitado) return item;
         const noCar = carrinho.find((c) => c.estoqueItemId === item.id);
         if (!noCar) return item;
         return {
           ...item,
           quantidade: Math.max(0, Number((item.quantidade - noCar.quantidade).toFixed(3))),
-          atualizadoEm: hojeIso,
+          atualizadoEm: agoraSyncIso,
         };
-      })
-    );
+      });
+      sincronizarEstoqueImediatoNuvem(proximo);
+      return proximo;
+    });
 
     const cli = dados.clienteId ? clientes.find((c) => c.id === dados.clienteId) : undefined;
     const novaVenda: Venda = {
@@ -1602,18 +1661,21 @@ export default function App() {
     if (!venda || venda.status === 'estornada') return;
 
     if (venda.origem === 'balcao') {
-      setEstoque((prev) =>
-        prev.map((item) => {
+      const agoraSyncIso = new Date().toISOString();
+      setEstoque((prev) => {
+        const proximo = prev.map((item) => {
           if (item.estoqueIlimitado) return item;
           const itVenda = venda.itens.find((iv) => iv.estoqueItemId === item.id);
           if (!itVenda) return item;
           return {
             ...item,
             quantidade: Number((item.quantidade + itVenda.quantidade).toFixed(3)),
-            atualizadoEm: obterDataLocalISO(),
+            atualizadoEm: agoraSyncIso,
           };
-        })
-      );
+        });
+        sincronizarEstoqueImediatoNuvem(proximo);
+        return proximo;
+      });
     }
 
     setVendas((prev) =>
